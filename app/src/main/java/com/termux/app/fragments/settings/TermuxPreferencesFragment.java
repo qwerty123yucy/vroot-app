@@ -1,0 +1,267 @@
+package com.termux.app.fragments.settings;
+
+import android.content.ActivityNotFoundException;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.net.Uri;
+import android.os.Bundle;
+import android.provider.Settings;
+
+import androidx.annotation.Keep;
+import androidx.annotation.NonNull;
+import androidx.preference.Preference;
+import androidx.preference.PreferenceCategory;
+import androidx.preference.PreferenceDataStore;
+import androidx.preference.PreferenceFragmentCompat;
+import androidx.preference.PreferenceManager;
+import androidx.preference.PreferenceScreen;
+import androidx.preference.SwitchPreferenceCompat;
+
+import com.termux.R;
+import com.termux.app.TermuxActivity;
+import com.termux.app.overlay.TermuxFloatingOverlayManager;
+import com.termux.app.vroot.VRootContainerManager;
+import com.termux.shared.android.SELinuxUtils;
+import com.termux.shared.logger.Logger;
+import com.termux.shared.packages.PermissionUtils;
+import com.termux.shared.settings.preferences.TermuxAppSharedPreferences;
+
+@Keep
+public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
+
+    public static final String ARG_AUTO_REQUEST_FLOATING_OVERLAY = "auto_request_floating_overlay";
+    private static final String STATE_PENDING_ENABLE_AFTER_PERMISSION = "state_pending_enable_after_permission";
+    private static final String STATE_HANDLED_AUTO_REQUEST_ARG = "state_handled_auto_request_arg";
+    private static final String LOG_TAG = "TermuxPreferencesFragment";
+
+    private Preference mDebianStatusPreference;
+    private FloatingOverlaySwitchPreference mFloatingOverlayPreference;
+    private boolean mPendingEnableAfterPermission = false;
+    private boolean mHandledAutoRequestArg = false;
+
+    @Override
+    public void onCreatePreferences(Bundle savedInstanceState, String rootKey) {
+        if (savedInstanceState != null) {
+            mPendingEnableAfterPermission = savedInstanceState.getBoolean(STATE_PENDING_ENABLE_AFTER_PERMISSION, false);
+            mHandledAutoRequestArg = savedInstanceState.getBoolean(STATE_HANDLED_AUTO_REQUEST_ARG, false);
+        }
+
+        Context context = getContext();
+        if (context == null) return;
+
+        PreferenceManager preferenceManager = getPreferenceManager();
+        preferenceManager.setPreferenceDataStore(TermuxPreferencesDataStore.getInstance(context));
+
+        setPreferencesFromResource(R.xml.termux_preferences, rootKey);
+
+        PreferenceScreen screen = getPreferenceScreen();
+        if (screen != null) {
+            PreferenceCategory containerCategory = new PreferenceCategory(context, null);
+            containerCategory.setTitle("Container Runtime");
+            containerCategory.setOrder(-20);
+            screen.addPreference(containerCategory);
+
+            mDebianStatusPreference = new Preference(context);
+            mDebianStatusPreference.setTitle("Debian Rootfs Status");
+            containerCategory.addPreference(mDebianStatusPreference);
+            refreshDebianStatusSummary(context);
+
+            Preference importPref = new Preference(context);
+            importPref.setTitle("Import Debian Rootfs...");
+            importPref.setSummary("Select a .tar.zst, .tar.xz, .tar.gz, or .tar ARM64 rootfs archive via system file picker");
+            importPref.setOnPreferenceClickListener(p -> {
+                Context ctx = getContext();
+                if (ctx == null) return true;
+                Intent intent = new Intent(ctx, TermuxActivity.class);
+                intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                intent.putExtra(TermuxActivity.EXTRA_TRIGGER_IMPORT_ROOTFS, true);
+                ctx.startActivity(intent);
+                if (getActivity() != null) {
+                    getActivity().finish();
+                }
+                return true;
+            });
+            containerCategory.addPreference(importPref);
+
+            Preference rescuePref = new Preference(context);
+            rescuePref.setTitle("Open Rescue Shell");
+            rescuePref.setSummary("Start a built-in static rescue session for container maintenance");
+            rescuePref.setOnPreferenceClickListener(p -> {
+                Context ctx = getContext();
+                if (ctx == null) return true;
+                Intent intent = new Intent(ctx, TermuxActivity.class);
+                intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                intent.putExtra(TermuxActivity.EXTRA_TRIGGER_RESCUE_SESSION, true);
+                ctx.startActivity(intent);
+                if (getActivity() != null) {
+                    getActivity().finish();
+                }
+                return true;
+            });
+            containerCategory.addPreference(rescuePref);
+
+            PreferenceCategory bgCategory = new PreferenceCategory(context, null);
+            bgCategory.setTitle("Background");
+            bgCategory.setOrder(-10);
+            screen.addPreference(bgCategory);
+
+            mFloatingOverlayPreference = new FloatingOverlaySwitchPreference(context);
+            mFloatingOverlayPreference.setTitle("Background Floating Icon");
+            mFloatingOverlayPreference.setSummaryOff(
+                "Disabled. Show a compact floating vroot icon when vroot goes to background (independent of wakelock).");
+            mFloatingOverlayPreference.setSummaryOn(
+                "Enabled. Floating vroot icon appears in background to prevent freezing; tap it to return.");
+            bgCategory.addPreference(mFloatingOverlayPreference);
+            syncFloatingOverlaySwitchState(context);
+
+            PreferenceCategory aboutCategory = new PreferenceCategory(context, null);
+            aboutCategory.setTitle("About");
+            aboutCategory.setOrder(100);
+            screen.addPreference(aboutCategory);
+
+            Preference aboutPref = new Preference(context);
+            String verName = "0.2.0";
+            try {
+                PackageInfo pi = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+                if (pi != null && pi.versionName != null) verName = pi.versionName;
+            } catch (Exception ignored) {
+            }
+            String selinux = SELinuxUtils.getContext();
+            aboutPref.setTitle("vroot " + verName);
+            aboutPref.setSummary("Package: " + context.getPackageName()
+                + " (targetSdk " + context.getApplicationInfo().targetSdkVersion + ")\nSELinux: "
+                + (selinux != null ? selinux : "unknown"));
+            aboutCategory.addPreference(aboutPref);
+        }
+    }
+
+    private void refreshDebianStatusSummary(@NonNull Context context) {
+        if (mDebianStatusPreference == null) return;
+        boolean debReady = VRootContainerManager.isDebianInstalled(context);
+        mDebianStatusPreference.setSummary(debReady
+            ? "Installed (" + VRootContainerManager.getDebianRootfsDir(context).getAbsolutePath() + ")"
+            : "Not installed (currently using built-in rescue shell)");
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        Context context = getContext();
+        if (context == null) return;
+
+        refreshDebianStatusSummary(context);
+
+        if (!mHandledAutoRequestArg) {
+            Bundle args = getArguments();
+            if (args != null && args.getBoolean(ARG_AUTO_REQUEST_FLOATING_OVERLAY, false)) {
+                mHandledAutoRequestArg = true;
+                args.remove(ARG_AUTO_REQUEST_FLOATING_OVERLAY);
+                handleEnableFloatingOverlayRequest(context);
+                return;
+            }
+        }
+
+        if (mPendingEnableAfterPermission) {
+            mPendingEnableAfterPermission = false;
+            boolean granted = PermissionUtils.checkDisplayOverOtherAppsPermission(context);
+            TermuxAppSharedPreferences prefs = TermuxAppSharedPreferences.build(context);
+            if (prefs != null) {
+                prefs.setFloatingOverlayEnabled(granted);
+            }
+            TermuxFloatingOverlayManager.getInstance(context).syncPreferenceAndPermission(context);
+            if (granted) {
+                Logger.showToast(context, "Background floating icon enabled", false);
+            } else {
+                Logger.showToast(context, "Display over other apps permission not granted", false);
+            }
+        }
+
+        syncFloatingOverlaySwitchState(context);
+    }
+
+    @Override
+    public void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putBoolean(STATE_PENDING_ENABLE_AFTER_PERMISSION, mPendingEnableAfterPermission);
+        outState.putBoolean(STATE_HANDLED_AUTO_REQUEST_ARG, mHandledAutoRequestArg);
+    }
+
+    private void syncFloatingOverlaySwitchState(@NonNull Context context) {
+        if (mFloatingOverlayPreference == null) return;
+        TermuxAppSharedPreferences prefs = TermuxAppSharedPreferences.build(context);
+        boolean active = prefs != null
+            && prefs.isFloatingOverlayEnabled()
+            && PermissionUtils.checkDisplayOverOtherAppsPermission(context);
+        mFloatingOverlayPreference.setChecked(active);
+    }
+
+    private void handleEnableFloatingOverlayRequest(@NonNull Context context) {
+        TermuxAppSharedPreferences prefs = TermuxAppSharedPreferences.build(context);
+        if (prefs == null) return;
+
+        if (PermissionUtils.checkDisplayOverOtherAppsPermission(context)) {
+            prefs.setFloatingOverlayEnabled(true);
+            TermuxFloatingOverlayManager.getInstance(context).syncPreferenceAndPermission(context);
+            syncFloatingOverlaySwitchState(context);
+        } else {
+            mPendingEnableAfterPermission = true;
+            syncFloatingOverlaySwitchState(context);
+            Logger.showToast(context, "Allow 'Display over other apps' for vroot to enable floating icon", true);
+            Intent intent = new Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:" + context.getPackageName())
+            );
+            try {
+                startActivity(intent);
+            } catch (ActivityNotFoundException e) {
+                mPendingEnableAfterPermission = false;
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to open overlay permission settings", e);
+                Logger.showToast(context, "Unable to open overlay permission settings", true);
+            }
+        }
+    }
+
+    private final class FloatingOverlaySwitchPreference extends SwitchPreferenceCompat {
+        FloatingOverlaySwitchPreference(@NonNull Context context) {
+            super(context, null);
+        }
+
+        @Override
+        protected void onClick() {
+            Context context = getContext();
+            if (context == null) return;
+            TermuxAppSharedPreferences prefs = TermuxAppSharedPreferences.build(context);
+            if (prefs == null) return;
+
+            if (isChecked()) {
+                prefs.setFloatingOverlayEnabled(false);
+                setChecked(false);
+                TermuxFloatingOverlayManager.getInstance(context).syncPreferenceAndPermission(context);
+            } else {
+                handleEnableFloatingOverlayRequest(context);
+            }
+        }
+    }
+}
+
+class TermuxPreferencesDataStore extends PreferenceDataStore {
+
+    private final Context mContext;
+    private final TermuxAppSharedPreferences mPreferences;
+
+    private static TermuxPreferencesDataStore mInstance;
+
+    private TermuxPreferencesDataStore(Context context) {
+        mContext = context;
+        mPreferences = TermuxAppSharedPreferences.build(context, true);
+    }
+
+    public static synchronized TermuxPreferencesDataStore getInstance(Context context) {
+        if (mInstance == null) {
+            mInstance = new TermuxPreferencesDataStore(context);
+        }
+        return mInstance;
+    }
+
+}
