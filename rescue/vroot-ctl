@@ -1,0 +1,225 @@
+#!/bin/sh
+# vroot-ctl — Built-in container management & archive importer running inside
+# the standalone vroot rescue environment (under libvroot.so --strict-id0 -l).
+set -eu
+
+CONTAINERS_DIR="/host-containers"
+DEBIAN_DIR="$CONTAINERS_DIR/debian"
+DEBIAN_ROOTFS="$DEBIAN_DIR/rootfs"
+STAGE_DIR="$CONTAINERS_DIR/.staging-import"
+
+cmd="${1:-status}"
+
+show_status() {
+    selinux_ctx="$(cat /proc/self/attr/current 2>/dev/null | tr -d '\0' || echo 'unknown')"
+    echo "vroot rescue | $(uname -sr) ($(uname -m)) | uid=$(id -u)"
+    echo "selinux : $selinux_ctx"
+    if [ -d "$DEBIAN_ROOTFS/usr" ] && { [ -x "$DEBIAN_ROOTFS/bin/bash" ] || [ -x "$DEBIAN_ROOTFS/usr/bin/bash" ] || [ -x "$DEBIAN_ROOTFS/bin/sh" ]; }; then
+        echo "debian  : installed ($DEBIAN_ROOTFS)"
+    else
+        echo "debian  : not installed"
+    fi
+}
+
+merge_l2s_dir() {
+    l2s_src="$1"
+    l2s_dst="$2"
+    [ -d "$l2s_src" ] || return 0
+    [ "$l2s_src" = "$l2s_dst" ] && return 0
+
+    # Fast check if l2s_src has any entries
+    has_src="$(find "$l2s_src" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1 || true)"
+    [ -n "$has_src" ] || return 0
+
+    if [ ! -d "$l2s_dst" ]; then
+        mv "$l2s_src" "$l2s_dst"
+        mkdir -p "$l2s_src"
+        return 0
+    fi
+
+    has_dst="$(find "$l2s_dst" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1 || true)"
+    if [ -z "$has_dst" ]; then
+        rmdir "$l2s_dst" 2>/dev/null || rm -rf "$l2s_dst"
+        mv "$l2s_src" "$l2s_dst"
+        mkdir -p "$l2s_src"
+        return 0
+    fi
+
+    # Both non-empty: batch move via find ... + (avoids per-file process spawn on 30k+ .l2s files)
+    find "$l2s_src" -mindepth 1 -maxdepth 1 -exec mv -f -t "$l2s_dst" {} +
+}
+
+normalize_extracted_rootfs() {
+    src_stage="$1"
+    target_rootfs=""
+
+    # 1. Check proot-distro backup layouts:
+    #    containers/<name>/rootfs/... or installed-rootfs/<name>/...
+    for cand in \
+        "$src_stage"/containers/*/rootfs \
+        "$src_stage"/installed-rootfs/* \
+        "$src_stage"/*/containers/*/rootfs \
+        "$src_stage"/*/installed-rootfs/*
+    do
+        if [ -d "$cand/usr" ] && [ -d "$cand/etc" ]; then
+            target_rootfs="$cand"
+            break
+        fi
+    done
+
+    # 2. Check flat layout directly at stage root
+    if [ -z "$target_rootfs" ] && [ -d "$src_stage/usr" ] && [ -d "$src_stage/etc" ]; then
+        target_rootfs="$src_stage"
+    fi
+
+    # 3. Check single top-level directory tarball (e.g. debian-trixie-aarch64/*)
+    if [ -z "$target_rootfs" ]; then
+        for cand in "$src_stage"/*; do
+            [ -d "$cand" ] || continue
+            base="$(basename "$cand")"
+            [ "$base" = ".l2s" ] && continue
+            if [ -d "$cand/usr" ] && [ -d "$cand/etc" ]; then
+                target_rootfs="$cand"
+                break
+            fi
+        done
+    fi
+
+    if [ -z "$target_rootfs" ]; then
+        echo "[ERROR] Archive does not contain a valid Linux rootfs (missing usr/ and etc/)." >&2
+        return 1
+    fi
+
+    # Consolidate .l2s hardlink backing files from all possible locations:
+    #  a) proot-distro v4 sibling directory (e.g. containers/debian/.l2s alongside rootfs/)
+    #  b) staging PROOT_L2S_DIR ($src_stage/.l2s) used when extracting LNKTYPE tar hardlinks
+    #  c) rescue /.l2s (if vroot-ctl import was invoked interactively inside rescue shell)
+    parent_dir="$(dirname "$target_rootfs")"
+    if [ "$parent_dir" != "$target_rootfs" ] && [ -d "$parent_dir/.l2s" ]; then
+        merge_l2s_dir "$parent_dir/.l2s" "$target_rootfs/.l2s"
+    fi
+    if [ "$target_rootfs" != "$src_stage" ] && [ -d "$src_stage/.l2s" ]; then
+        merge_l2s_dir "$src_stage/.l2s" "$target_rootfs/.l2s"
+    fi
+    if [ -d "/.l2s" ]; then
+        merge_l2s_dir "/.l2s" "$target_rootfs/.l2s"
+    fi
+    mkdir -p -m 0755 "$target_rootfs/.l2s"
+
+    # Ensure standard mountpoint & runtime directories have sane permissions
+    for mp in proc sys dev run mnt; do
+        mkdir -p "$target_rootfs/$mp"
+        chmod 0755 "$target_rootfs/$mp" 2>/dev/null || true
+    done
+    mkdir -p -m 0700 "$target_rootfs/root"
+    mkdir -p -m 1777 "$target_rootfs/tmp"
+    chmod 1777 "$target_rootfs/tmp" 2>/dev/null || true
+
+    # Ensure basic container networking files (/etc/resolv.conf, /etc/hosts)
+    if [ -L "$target_rootfs/etc/resolv.conf" ] && [ ! -e "$target_rootfs/etc/resolv.conf" ]; then
+        rm -f "$target_rootfs/etc/resolv.conf"
+    fi
+    if [ ! -s "$target_rootfs/etc/resolv.conf" ]; then
+        rm -f "$target_rootfs/etc/resolv.conf"
+        cat > "$target_rootfs/etc/resolv.conf" <<'EOF'
+nameserver 8.8.8.8
+nameserver 1.1.1.1
+EOF
+        chmod 0644 "$target_rootfs/etc/resolv.conf"
+    fi
+
+    if [ ! -s "$target_rootfs/etc/hosts" ]; then
+        cat > "$target_rootfs/etc/hosts" <<'EOF'
+127.0.0.1 localhost
+::1       localhost ip6-localhost ip6-loopback
+EOF
+        chmod 0644 "$target_rootfs/etc/hosts"
+    fi
+
+    # Atomically swap into /host-containers/debian/rootfs
+    rm -rf "$DEBIAN_DIR.old" "$DEBIAN_DIR.new"
+    mkdir -p "$DEBIAN_DIR.new"
+    mkdir -p -m 1777 "$DEBIAN_DIR.new/shm"
+    mkdir -p -m 0755 "$DEBIAN_DIR.new/sysdata/sys_empty"
+    mv "$target_rootfs" "$DEBIAN_DIR.new/rootfs"
+
+    if [ -d "$DEBIAN_DIR" ]; then
+        mv "$DEBIAN_DIR" "$DEBIAN_DIR.old"
+    fi
+    mv "$DEBIAN_DIR.new" "$DEBIAN_DIR"
+    rm -rf "$DEBIAN_DIR.old" "$src_stage"
+}
+
+decompress_stream() {
+    name_lc="$(echo "$1" | tr 'A-Z' 'a-z')"
+    src_path="$2"
+    case "$name_lc" in
+        *.tar.zst|*.tzst|*.zst)
+            zstdcat "$src_path"
+            ;;
+        *.tar.xz|*.txz|*.xz)
+            xz -dc "$src_path"
+            ;;
+        *.tar.gz|*.tgz|*.gz)
+            gzip -dc "$src_path"
+            ;;
+        *.tar.bz2|*.tbz2|*.bz2)
+            bzip2 -dc "$src_path"
+            ;;
+        *)
+            cat "$src_path"
+            ;;
+    esac
+}
+
+clean_stage_preserving_l2s_inode() {
+    mkdir -p "$STAGE_DIR/.l2s"
+    find "$STAGE_DIR" -mindepth 1 -maxdepth 1 ! -name '.l2s' -exec rm -rf {} +
+    find "$STAGE_DIR/.l2s" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+}
+
+do_import() {
+    hint_name="$1"
+    src_path="$2"
+
+    echo "Importing rootfs: $hint_name"
+    echo "[1/3] Preparing staging directory..."
+    clean_stage_preserving_l2s_inode
+
+    echo "[2/3] Extracting archive..."
+    decompress_stream "$hint_name" "$src_path" | tar -xf - -C "$STAGE_DIR"
+
+    echo "[3/3] Finalizing rootfs..."
+    normalize_extracted_rootfs "$STAGE_DIR"
+
+    echo "Imported Debian rootfs to $DEBIAN_ROOTFS"
+}
+
+case "$cmd" in
+    status)
+        show_status
+        ;;
+    import)
+        if [ "${2:-}" = "" ]; then
+            echo "Usage: vroot-ctl import <path-to-rootfs.tar.{zst,xz,gz,tar}>" >&2
+            exit 1
+        fi
+        do_import "$(basename "$2")" "$2"
+        ;;
+    import-stream)
+        if [ "${2:-}" = "" ] || [ "${3:-}" = "" ]; then
+            echo "Usage: vroot-ctl import-stream <archive-name> <fifo-or-file>" >&2
+            exit 1
+        fi
+        do_import "$2" "$3"
+        ;;
+    remove-debian)
+        echo "Removing $DEBIAN_DIR ..."
+        rm -rf "$DEBIAN_DIR"
+        echo "Removed."
+        ;;
+    *)
+        echo "Usage: vroot-ctl {status|import <file>|import-stream <name> <src>|remove-debian}" >&2
+        exit 1
+        ;;
+esac

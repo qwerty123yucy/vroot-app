@@ -1,0 +1,9 @@
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PS1='[rescue \W]# '
+
+if [ -t 1 ]; then
+    vroot-ctl status
+    if [ ! -d /host-containers/debian/rootfs/usr ]; then
+        echo "Import rootfs: Settings -> Import Debian Rootfs (or long-press -> More...)"
+    fi
+fi
