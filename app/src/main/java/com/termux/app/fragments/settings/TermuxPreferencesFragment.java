@@ -9,11 +9,6 @@ import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.view.Gravity;
-import android.view.WindowManager;
-import android.widget.LinearLayout;
-import android.widget.ProgressBar;
-import android.widget.TextView;
 
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
@@ -33,7 +28,6 @@ import com.termux.shared.android.SELinuxUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.packages.PermissionUtils;
 import com.termux.shared.settings.preferences.TermuxAppSharedPreferences;
-import com.termux.shared.view.ViewUtils;
 
 @Keep
 public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
@@ -245,85 +239,14 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
             .setMessage("This will replace the current Debian rootfs with a fresh built-in Debian 13 (arm64) environment. "
                 + "All custom packages and files inside /root will be replaced.")
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton("Reset", (d, w) -> runSeedDebianReset(activity))
+            .setPositiveButton("Reset", (d, w) -> {
+                Intent intent = new Intent(activity, TermuxActivity.class);
+                intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                intent.putExtra(TermuxActivity.EXTRA_TRIGGER_RESET_SEED_DEBIAN, true);
+                activity.startActivity(intent);
+                activity.finish();
+            })
             .show();
-    }
-
-    private void runSeedDebianReset(@NonNull Activity activity) {
-        int pad = ViewUtils.dpToPx(activity, 20);
-        LinearLayout box = new LinearLayout(activity);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(pad, pad, pad, pad);
-
-        TextView statusText = new TextView(activity);
-        statusText.setText("Resetting to built-in Debian 13 (arm64)...");
-        statusText.setTextSize(14f);
-        box.addView(statusText);
-
-        ProgressBar progressBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-        progressBar.setIndeterminate(true);
-        progressBar.setMax(100);
-        LinearLayout.LayoutParams barLp = new LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        barLp.topMargin = ViewUtils.dpToPx(activity, 12);
-        barLp.gravity = Gravity.CENTER_HORIZONTAL;
-        box.addView(progressBar, barLp);
-
-        AlertDialog dlg = null;
-        try {
-            dlg = new AlertDialog.Builder(activity)
-                .setTitle("Installing Seed Debian")
-                .setView(box)
-                .setCancelable(false)
-                .create();
-            dlg.show();
-        } catch (WindowManager.BadTokenException ignored) {
-        }
-        final AlertDialog progressDialog = dlg;
-
-        new Thread(() -> {
-            try {
-                VRootContainerManager.installBundledSeedDebian(activity, true, (done, total) ->
-                    activity.runOnUiThread(() -> {
-                        if (activity.isFinishing() || activity.isDestroyed()) return;
-                        if (total > 0) {
-                            int pct = (int) Math.min(100L, Math.max(0L, (done * 100L) / total));
-                            progressBar.setIndeterminate(false);
-                            progressBar.setProgress(pct);
-                        }
-                        statusText.setText("Extracting built-in Debian 13 (arm64)...\n"
-                            + VRootContainerManager.formatProgressSummary(done, total));
-                    }));
-                activity.runOnUiThread(() -> {
-                    if (progressDialog != null && progressDialog.isShowing()) {
-                        try { progressDialog.dismiss(); } catch (Exception ignored) {}
-                    }
-                    if (!activity.isFinishing() && !activity.isDestroyed()) {
-                        refreshDebianStatusSummary(activity);
-                        Logger.showToast(activity, "Built-in Debian 13 (arm64) installed", false);
-                        Intent intent = new Intent(activity, TermuxActivity.class);
-                        intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                        intent.putExtra(TermuxActivity.EXTRA_TRIGGER_NEW_SESSION, true);
-                        activity.startActivity(intent);
-                        activity.finish();
-                    }
-                });
-            } catch (Exception e) {
-                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to reset built-in seed Debian", e);
-                activity.runOnUiThread(() -> {
-                    if (progressDialog != null && progressDialog.isShowing()) {
-                        try { progressDialog.dismiss(); } catch (Exception ignored) {}
-                    }
-                    if (!activity.isFinishing() && !activity.isDestroyed()) {
-                        new AlertDialog.Builder(activity)
-                            .setTitle("Seed Debian Reset Failed")
-                            .setMessage(String.valueOf(e.getMessage()))
-                            .setPositiveButton(android.R.string.ok, null)
-                            .show();
-                    }
-                });
-            }
-        }, "vroot-seed-reset").start();
     }
 
     @Override

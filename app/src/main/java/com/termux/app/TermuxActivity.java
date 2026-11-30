@@ -221,6 +221,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     public static final String EXTRA_TRIGGER_IMPORT_ROOTFS = "com.vroot.app.extra.TRIGGER_IMPORT_ROOTFS";
     public static final String EXTRA_TRIGGER_RESCUE_SESSION = "com.vroot.app.extra.TRIGGER_RESCUE_SESSION";
     public static final String EXTRA_TRIGGER_NEW_SESSION = "com.vroot.app.extra.TRIGGER_NEW_SESSION";
+    public static final String EXTRA_TRIGGER_RESET_SEED_DEBIAN = "com.vroot.app.extra.TRIGGER_RESET_SEED_DEBIAN";
 
     private static final int REQUEST_IMPORT_ROOTFS_ARCHIVE = 4101;
     private static final int REQUEST_POST_NOTIFICATIONS = 4102;
@@ -229,6 +230,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     private Uri mPendingImportUri = null;
     private boolean mPendingRescueSession = false;
     private boolean mPendingNewSession = false;
+    private boolean mPendingSeedReset = false;
     private Object mBackCallbackToken = null;
 
     private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT = "terminal_toolbar_text_input";
@@ -418,13 +420,23 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         boolean wantImport = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_IMPORT_ROOTFS, false);
         boolean wantRescue = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_RESCUE_SESSION, false);
         boolean wantNew = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_NEW_SESSION, false);
+        boolean wantSeedReset = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_RESET_SEED_DEBIAN, false);
 
         intent.removeExtra(EXTRA_TRIGGER_IMPORT_ROOTFS);
         intent.removeExtra(EXTRA_TRIGGER_RESCUE_SESSION);
         intent.removeExtra(EXTRA_TRIGGER_NEW_SESSION);
+        intent.removeExtra(EXTRA_TRIGGER_RESET_SEED_DEBIAN);
 
         if (wantImport) {
             launchRootfsArchivePicker();
+        }
+        if (wantSeedReset) {
+            if (mTermuxService != null && mTermuxTerminalSessionClient != null) {
+                triggerSeedDebianReset();
+            } else {
+                mPendingSeedReset = true;
+            }
+            return;
         }
         if (wantRescue) {
             if (mTermuxService != null && mTermuxTerminalSessionClient != null) {
@@ -471,6 +483,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
     @Override
     public void onDestroy() {
+        TermuxInstaller.dismissActiveDialog();
         BackNavigationUtils.unregister(this, mBackCallbackToken);
         mBackCallbackToken = null;
         super.onDestroy();
@@ -591,11 +604,25 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
             mTermuxSessionListViewController.refreshProcessInfoNow();
         }
 
+        if (mPendingSeedReset) {
+            mPendingSeedReset = false;
+            triggerSeedDebianReset();
+        }
         if (mPendingImportUri != null) {
             Uri pending = mPendingImportUri;
             mPendingImportUri = null;
             startRootfsImportFromUri(pending);
         }
+    }
+
+    private void triggerSeedDebianReset() {
+        getDrawer().closeDrawers();
+        TermuxInstaller.resetToSeedDebian(this, () -> {
+            if (mTermuxService == null || mTermuxTerminalSessionClient == null) return;
+            mTermuxTerminalSessionClient.addNewSession(false, null);
+            getDrawer().closeDrawers();
+            showToast("Built-in Debian 13 (arm64) installed", false);
+        });
     }
 
     @Override
