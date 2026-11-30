@@ -31,15 +31,16 @@
 
 ---
 
-## 3. 使用与导入 Debian 容器
+## 3. 使用与内置 Seed Debian 13 环境
 
-1. **首次启动（内置 `rescue` 环境）**  
-   安装 `build/vroot-app.apk` 后打开 `vroot`，首次启动会在约 0.1 秒内解包内置 `assets/rescue-rootfs.zip`（约 1.3 MB，含静态 `busybox`、静态 `zstdcat` 与 `vroot-ctl`），并通过 `libvroot.so` 进入救援容器终端，可直接查看当前内核、虚拟 `uid=0` 与 `untrusted_app` SELinux 上下文。
-2. **导入现有或全新 Debian 根文件系统**  
-   - 在终端内长按 → **More...** → **Import Debian Rootfs**，在系统文件选择器中选取 `.tar.zst`、`.tar.xz`、`.tar.gz` 或 `.tar` 归档（支持 `/sdcard/Download/termux-migration/debian-proot.tar.zst` 这类 `proot-distro backup` 归档，也支持标准 Debian ARM64 rootfs 归档）。
-   - 导入过程在 `libvroot.so --strict-id0 -l` 下流式执行，自动识别目录层级、保留或转换 `.l2s` 硬链接并补齐 `/etc/resolv.conf`，完成后自动打开 Debian 会话。
+1. **首次启动（自动解包内置 Debian 13 `trixie` ARM64 种子环境）**  
+   本分支（`seed-debian`）在 APK/AAB 内内置了精简版 `assets/debian-seed-arm64.tar.zst`（约 23.8 MiB，含 `apt`、`dpkg`、`bash`、`coreutils`、`ca-certificates`、`curl`、`nano`、`less`、`procps`、`netbase`，已预配 HTTPS Debian `trixie` 源与 `APT::Sandbox::User "root"`）。  
+   首次打开 `vroot` 时会自动在约 0.1 秒内解包内置 `rescue` 环境，随后直接从 APK 资产经 stdin 流式解包种子 Debian（不产生双倍临时文件占用，并显示实时进度条），完成后自动进入开箱即用的 Debian 13 终端，可直接运行 `apt update && apt install ...`。若设备上已存在 Debian 容器，则不会覆盖现有数据。
+2. **离线重置或导入自定义 Debian 根文件系统**  
+   - **离线重置**：**Settings → Reset to Built-in Seed Debian** 可随时离线恢复干净的内置 Debian 13 种子环境。
+   - **导入现有根文件系统**：在终端内长按 → **More...** → **Import Debian Rootfs**（或 **Settings → Import Debian Rootfs**），在系统文件选择器中选取 `.tar.zst`、`.tar.xz`、`.tar.gz` 或 `.tar` 归档（支持 `proot-distro backup` 及标准 ARM64 Debian rootfs），通过 `libvroot.so --strict-id0 -l` 流式解包并自动保留 `.l2s` 硬链接。
 3. **多模式新建会话与一键进 `rescue`**  
-   - 单击左侧抽屉 **New** 按钮：进入默认容器（已安装 Debian 时直接进入 Debian，否则进入 `rescue`）。
+   - 单击左侧抽屉 **New** 按钮：直接进入 Debian 会话（若手动删除了 Debian 则回退至 `rescue`）。
    - 直接进入 `rescue` 救援环境：支持 **终端长按 → More... → Rescue Shell**、**Settings → Open Rescue Shell**、**桌面长按 `vroot` 图标 → Rescue Shell**，以及左侧抽屉长按 **New** 按钮。
    - 宿主原生调试：左侧抽屉长按 **New** 按钮可打开 `Host Shell (/system/bin/sh)`。
    - 容器内原生运行 ADB：`vroot` 已将 glibc `__NR_accept (202)` 转译为 Android Zygote 允许的 `__NR_accept4 (242)`，容器内可直接运行 Debian `/usr/bin/adb` 守护进程与无线配对。
@@ -49,8 +50,11 @@
 ## 4. 构建与测试
 
 ```bash
+# （可选）重新生成精简版 Debian 13 (trixie) arm64 种子归档
+bash /root/vroot-app/scripts/build_seed_debian.sh
+
 # 离线编译（API 36）、剥离非 SDK 绕过类、16 KB 对齐并签名生成：
-#   - build/vroot-app.apk（直装 APK，zipalign -P 16 + apksigner 校验）
+#   - build/vroot-app.apk（直装 APK，含内置 seed Debian，约 30 MiB，zipalign -P 16 + apksigner 校验）
 #   - build/vroot-app.aab（Google Play App Bundle，PAGE_ALIGNMENT_16K + bundletool validate 校验）
 python3 /root/vroot-app/scripts/build_apk.py
 
