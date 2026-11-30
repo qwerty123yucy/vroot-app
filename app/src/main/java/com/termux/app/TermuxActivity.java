@@ -81,6 +81,8 @@ import androidx.annotation.Nullable;
 import androidx.drawerlayout.widget.DrawerLayout;
 import androidx.viewpager.widget.ViewPager;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
  * A terminal emulator activity.
  * <p/>
@@ -221,7 +223,25 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     public static final String EXTRA_TRIGGER_IMPORT_ROOTFS = "com.vroot.app.extra.TRIGGER_IMPORT_ROOTFS";
     public static final String EXTRA_TRIGGER_RESCUE_SESSION = "com.vroot.app.extra.TRIGGER_RESCUE_SESSION";
     public static final String EXTRA_TRIGGER_NEW_SESSION = "com.vroot.app.extra.TRIGGER_NEW_SESSION";
-    public static final String EXTRA_TRIGGER_RESET_SEED_DEBIAN = "com.vroot.app.extra.TRIGGER_RESET_SEED_DEBIAN";
+
+    private static final AtomicBoolean sPendingConfirmedSeedReset = new AtomicBoolean(false);
+
+    /**
+     * Requests an in-process confirmed reset to the bundled seed Debian environment and brings
+     * {@link TermuxActivity} to the front. External Intents cannot trigger a container reset.
+     */
+    public static void requestConfirmedSeedDebianReset(@NonNull Activity fromActivity) {
+        sPendingConfirmedSeedReset.set(true);
+        try {
+            Intent intent = new Intent(fromActivity, TermuxActivity.class);
+            intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            fromActivity.startActivity(intent);
+            fromActivity.finish();
+        } catch (RuntimeException e) {
+            sPendingConfirmedSeedReset.set(false);
+            throw e;
+        }
+    }
 
     private static final int REQUEST_IMPORT_ROOTFS_ARCHIVE = 4101;
     private static final int REQUEST_POST_NOTIFICATIONS = 4102;
@@ -414,29 +434,27 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     }
 
     private void consumePendingImportIntent(@Nullable Intent intent) {
-        if (intent == null) return;
-        boolean fromHistory = (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
-
-        boolean wantImport = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_IMPORT_ROOTFS, false);
-        boolean wantRescue = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_RESCUE_SESSION, false);
-        boolean wantNew = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_NEW_SESSION, false);
-        boolean wantSeedReset = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_RESET_SEED_DEBIAN, false);
-
-        intent.removeExtra(EXTRA_TRIGGER_IMPORT_ROOTFS);
-        intent.removeExtra(EXTRA_TRIGGER_RESCUE_SESSION);
-        intent.removeExtra(EXTRA_TRIGGER_NEW_SESSION);
-        intent.removeExtra(EXTRA_TRIGGER_RESET_SEED_DEBIAN);
-
-        if (wantImport) {
-            launchRootfsArchivePicker();
-        }
-        if (wantSeedReset) {
+        if (sPendingConfirmedSeedReset.getAndSet(false)) {
             if (mTermuxService != null && mTermuxTerminalSessionClient != null) {
                 triggerSeedDebianReset();
             } else {
                 mPendingSeedReset = true;
             }
             return;
+        }
+        if (intent == null) return;
+        boolean fromHistory = (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
+
+        boolean wantImport = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_IMPORT_ROOTFS, false);
+        boolean wantRescue = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_RESCUE_SESSION, false);
+        boolean wantNew = !fromHistory && intent.getBooleanExtra(EXTRA_TRIGGER_NEW_SESSION, false);
+
+        intent.removeExtra(EXTRA_TRIGGER_IMPORT_ROOTFS);
+        intent.removeExtra(EXTRA_TRIGGER_RESCUE_SESSION);
+        intent.removeExtra(EXTRA_TRIGGER_NEW_SESSION);
+
+        if (wantImport) {
+            launchRootfsArchivePicker();
         }
         if (wantRescue) {
             if (mTermuxService != null && mTermuxTerminalSessionClient != null) {
@@ -616,6 +634,11 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     }
 
     private void triggerSeedDebianReset() {
+        if (VRootContainerManager.isContainerMutationRunning()) {
+            showToast("A container import or reset is already in progress", true);
+            return;
+        }
+        stopActiveDebianSessions();
         getDrawer().closeDrawers();
         TermuxInstaller.resetToSeedDebian(this, () -> {
             if (mTermuxService == null || mTermuxTerminalSessionClient == null) return;
@@ -1255,16 +1278,38 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         }
     }
 
+    private void stopActiveDebianSessions() {
+        if (mTermuxService == null) return;
+        String debianRootfsPath = VRootContainerManager.getDebianRootfsDir(this).getAbsolutePath();
+        java.util.List<TermuxSession> snapshot = new java.util.ArrayList<>(mTermuxService.getTermuxSessions());
+        for (TermuxSession ts : snapshot) {
+            if (ts == null) continue;
+            if (VRootContainerManager.isDebianSessionCommand(ts.getExecutionCommand(), debianRootfsPath)) {
+                TerminalSession session = ts.getTerminalSession();
+                if (session != null) {
+                    session.finishIfRunning();
+                    mTermuxService.removeTermuxSession(session);
+                }
+            }
+        }
+    }
+
     private void startRootfsImportFromUri(@NonNull Uri archiveUri) {
         if (mTermuxService == null || mTermuxTerminalSessionClient == null) {
             mPendingImportUri = archiveUri;
             return;
         }
+        if (VRootContainerManager.isContainerMutationRunning()) {
+            showToast("A container import or reset is already in progress", true);
+            return;
+        }
         try {
+            stopActiveDebianSessions();
             ExecutionCommand cmd = VRootContainerManager.startSafImportCommand(
                 this, TermuxService.getNextExecutionId(), archiveUri);
             TermuxSession importSession = mTermuxService.createTermuxSession(cmd, "import");
             if (importSession != null) {
+                VRootContainerManager.registerActiveImportSession(importSession.getTerminalSession());
                 mTermuxTerminalSessionClient.setCurrentSession(importSession.getTerminalSession());
                 getDrawer().closeDrawers();
             }

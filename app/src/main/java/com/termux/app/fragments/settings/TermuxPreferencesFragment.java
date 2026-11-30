@@ -239,13 +239,7 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
             .setMessage("This will replace the current Debian rootfs with a fresh built-in Debian 13 (arm64) environment. "
                 + "All custom packages and files inside /root will be replaced.")
             .setNegativeButton(android.R.string.cancel, null)
-            .setPositiveButton("Reset", (d, w) -> {
-                Intent intent = new Intent(activity, TermuxActivity.class);
-                intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-                intent.putExtra(TermuxActivity.EXTRA_TRIGGER_RESET_SEED_DEBIAN, true);
-                activity.startActivity(intent);
-                activity.finish();
-            })
+            .setPositiveButton("Reset", (d, w) -> TermuxActivity.requestConfirmedSeedDebianReset(activity))
             .show();
     }
 
