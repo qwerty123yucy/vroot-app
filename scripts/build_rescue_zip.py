@@ -6,14 +6,15 @@ import shutil
 import subprocess
 import zipfile
 
-ROOT = "/root/vroot-app"
-RESCUE_BIN_DIR = f"{ROOT}/rescue/bin"
-BB_SRC = f"{RESCUE_BIN_DIR}/busybox"
-ZSTDCAT_BIN = f"{RESCUE_BIN_DIR}/zstdcat"
-VROOT_BIN_SRC = "/root/vroot/build/vroot"
-LIBVROOT_OUT = f"{ROOT}/build/libvroot.so"
-OUT_ZIP = f"{ROOT}/app/src/main/assets/rescue-rootfs.zip"
-OUT_STAMP = f"{ROOT}/app/src/main/assets/rescue-rootfs.sha256"
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+VROOT_C_REPO = os.environ.get("VROOT_C_REPO", os.path.join(os.path.dirname(ROOT), "vroot"))
+RESCUE_BIN_DIR = os.path.join(ROOT, "rescue", "bin")
+BB_SRC = os.path.join(RESCUE_BIN_DIR, "busybox")
+ZSTDCAT_BIN = os.path.join(RESCUE_BIN_DIR, "zstdcat")
+VROOT_BIN_SRC = os.environ.get("VROOT_BIN_SRC", os.path.join(VROOT_C_REPO, "build", "vroot"))
+LIBVROOT_OUT = os.path.join(ROOT, "build", "libvroot.so")
+OUT_ZIP = os.path.join(ROOT, "app", "src", "main", "assets", "rescue-rootfs.zip")
+OUT_STAMP = os.path.join(ROOT, "app", "src", "main", "assets", "rescue-rootfs.sha256")
 
 
 def main():
@@ -61,6 +62,7 @@ def main():
         put_deterministic(zf, "bin/zstdcat", zstdcat_bytes)
         put_deterministic(zf, "bin/vroot-ctl", vroot_ctl_bytes)
         put_deterministic(zf, "etc/profile", profile_bytes)
+        put_deterministic(zf, "etc/vroot-rescue", "vroot-rescue\n")
         put_deterministic(zf, "etc/passwd", "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n")
         put_deterministic(zf, "etc/group", "root:x:0:\nnogroup:x:65534:\n")
         put_deterministic(zf, "etc/resolv.conf", "nameserver 8.8.8.8\nnameserver 1.1.1.1\n")

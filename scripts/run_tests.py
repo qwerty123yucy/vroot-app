@@ -6,9 +6,12 @@ import os
 import shutil
 import subprocess
 
-TOOLS = "/opt/termux-build-tools"
-ANDROID_JAR = f"{TOOLS}/android-36.jar" if os.path.isfile(f"{TOOLS}/android-36.jar") else f"{TOOLS}/android.jar"
-REPO = "/root/vroot-app"
+TOOLS = os.environ.get("VROOT_BUILD_TOOLS", "/opt/termux-build-tools")
+ANDROID_JAR = os.environ.get(
+    "VROOT_ANDROID_JAR",
+    f"{TOOLS}/android-36.jar" if os.path.isfile(f"{TOOLS}/android-36.jar") else f"{TOOLS}/android.jar",
+)
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CACHE = f"{REPO}/build/.tool-cache"
 WORK = "/tmp/vroot-app-unit-tests"
 
@@ -140,6 +143,9 @@ def main():
             ["java", "-cp", f"{WORK}/classes:{cp}", "TestRunner"] + test_classes,
             check=True,
         )
+        vroot_ctl_test = os.path.join(REPO, "scripts", "test_vroot_ctl.py")
+        if os.path.isfile(vroot_ctl_test):
+            subprocess.run(["python3", vroot_ctl_test], check=True)
     finally:
         shutil.rmtree(WORK, ignore_errors=True)
 

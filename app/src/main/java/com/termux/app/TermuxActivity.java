@@ -1229,16 +1229,38 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         }
     }
 
+    private void stopActiveDebianSessions() {
+        if (mTermuxService == null) return;
+        String debianRootfsPath = VRootContainerManager.getDebianRootfsDir(this).getAbsolutePath();
+        java.util.List<TermuxSession> snapshot = new java.util.ArrayList<>(mTermuxService.getTermuxSessions());
+        for (TermuxSession ts : snapshot) {
+            if (ts == null) continue;
+            if (VRootContainerManager.isDebianSessionCommand(ts.getExecutionCommand(), debianRootfsPath)) {
+                TerminalSession session = ts.getTerminalSession();
+                if (session != null) {
+                    session.finishIfRunning();
+                    mTermuxService.removeTermuxSession(session);
+                }
+            }
+        }
+    }
+
     private void startRootfsImportFromUri(@NonNull Uri archiveUri) {
         if (mTermuxService == null || mTermuxTerminalSessionClient == null) {
             mPendingImportUri = archiveUri;
             return;
         }
+        if (VRootContainerManager.isContainerMutationRunning()) {
+            showToast("A container import or reset is already in progress", true);
+            return;
+        }
         try {
+            stopActiveDebianSessions();
             ExecutionCommand cmd = VRootContainerManager.startSafImportCommand(
                 this, TermuxService.getNextExecutionId(), archiveUri);
             TermuxSession importSession = mTermuxService.createTermuxSession(cmd, "import");
             if (importSession != null) {
+                VRootContainerManager.registerActiveImportSession(importSession.getTerminalSession());
                 mTermuxTerminalSessionClient.setCurrentSession(importSession.getTerminalSession());
                 getDrawer().closeDrawers();
             }
