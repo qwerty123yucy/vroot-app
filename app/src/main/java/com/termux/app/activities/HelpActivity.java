@@ -14,6 +14,7 @@ import android.webkit.WebViewClient;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 
+import com.termux.app.vroot.VRootContainerManager;
 import com.termux.shared.theme.TermuxThemeUtils;
 import com.termux.shared.view.ViewUtils;
 
@@ -94,10 +95,15 @@ public final class HelpActivity extends Activity {
 
         ViewUtils.applyStandardEdgeToEdgeInsets(this, rootLayout, topAppBar, mWebView, 0, 0, isDark, barColor, pageBgColor);
         mWebView.clearCache(true);
-        mWebView.loadDataWithBaseURL("https://vroot.local/", buildHelpHtml(isDark), "text/html", "UTF-8", null);
+        boolean hasSeedDebian = VRootContainerManager.hasBundledSeedDebian(this);
+        mWebView.loadDataWithBaseURL("https://vroot.local/", buildHelpHtml(isDark, hasSeedDebian), "text/html", "UTF-8", null);
     }
 
     public static String buildHelpHtml(boolean isDark) {
+        return buildHelpHtml(isDark, false);
+    }
+
+    public static String buildHelpHtml(boolean isDark, boolean hasSeedDebian) {
         String bg = isDark ? "#141414" : "#FAF6EE";
         String fg = isDark ? "#E6E6E6" : "#221F1B";
         String muted = isDark ? "#9CA3AF" : "#5C554C";
@@ -120,7 +126,11 @@ public final class HelpActivity extends Activity {
             + ".muted{color:" + muted + ";font-size:13px;}"
             + "</style></head><body>"
             + "<h2>1. Runtime Overview</h2>"
-            + "<div class='card'><p><b>vroot</b> (<code>com.vroot.app</code>, <code>targetSdkVersion=36</code>) runs ARM64 Linux containers via <code>libvroot.so</code> (<code>apk_data_file</code>), user-space ELF loading, and <code>SECCOMP_RET_TRAP</code> syscall virtualization.</p></div>"
+            + "<div class='card'><p><b>vroot</b> (<code>com.vroot.app</code>, <code>targetSdkVersion=36</code>) runs ARM64 Linux containers via <code>libvroot.so</code> (<code>apk_data_file</code>), user-space ELF loading, and <code>SECCOMP_RET_TRAP</code> syscall virtualization.</p>"
+            + (hasSeedDebian
+                ? "<p><b>Built-in Seed Debian 13 (trixie, arm64):</b> This build bundles a minimal Debian rootfs with <code>apt</code>, <code>dpkg</code>, <code>bash</code>, <code>ca-certificates</code>, <code>curl</code>, <code>nano</code>, <code>less</code>, and <code>procps</code>. Run <code>apt update &amp;&amp; apt install ...</code> anytime, or reset offline via <b>Settings &rarr; Reset to Built-in Seed Debian</b>.</p>"
+                : "")
+            + "</div>"
             + "<h2>2. Packaging &amp; Importing Debian</h2>"
             + "<div class='card'><p>Supported formats: <code>.tar.zst</code>, <code>.tar.xz</code>, <code>.tar.gz</code>, <code>.tar</code>.</p>"
             + "<p><b>Option A (from Termux host):</b></p>"

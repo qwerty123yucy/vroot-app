@@ -2,6 +2,7 @@ package com.termux.app.vroot;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
@@ -21,6 +22,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -44,10 +46,17 @@ public final class VRootContainerManager {
         HOST_SH
     }
 
+    public interface ProgressListener {
+        void onProgress(long bytesDone, long totalBytes);
+    }
+
     private static final String LOG_TAG = "VRootContainerManager";
     private static final String RESCUE_ASSET_NAME = "rescue-rootfs.zip";
     private static final String RESCUE_STAMP_ASSET_NAME = "rescue-rootfs.sha256";
+    public static final String SEED_DEBIAN_ASSET_NAME = "debian-seed-arm64.tar.zst";
+    public static final String SEED_DEBIAN_STAMP_ASSET_NAME = "debian-seed-arm64.sha256";
     private static final AtomicInteger IMPORT_SEQ = new AtomicInteger(1);
+    private static final Object SEED_INSTALL_LOCK = new Object();
 
     private VRootContainerManager() {
     }
@@ -101,6 +110,192 @@ public final class VRootContainerManager {
             || new File(rootfs, "usr/bin/bash").exists()
             || new File(rootfs, "bin/sh").exists()
             || new File(rootfs, "usr/bin/sh").exists();
+    }
+
+    public static boolean hasBundledSeedDebian(@NonNull Context context) {
+        try (InputStream ignored = context.getAssets().open(SEED_DEBIAN_ASSET_NAME)) {
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    public static long getBundledSeedDebianSize(@NonNull Context context) {
+        try (AssetFileDescriptor afd = context.getAssets().openFd(SEED_DEBIAN_ASSET_NAME)) {
+            long len = afd.getLength();
+            return len > 0 ? len : -1L;
+        } catch (IOException e) {
+            return -1L;
+        }
+    }
+
+    public static boolean needsSeedDebianInstall(@NonNull Context context) {
+        return hasBundledSeedDebian(context) && !isDebianInstalled(context);
+    }
+
+    @NonNull
+    public static String formatProgressSummary(long bytesDone, long totalBytes) {
+        double doneMb = bytesDone / (1024.0 * 1024.0);
+        if (totalBytes > 0) {
+            int pct = (int) Math.min(100L, Math.max(0L, (bytesDone * 100L) / totalBytes));
+            double totalMb = totalBytes / (1024.0 * 1024.0);
+            return String.format(java.util.Locale.US, "%d%% (%.1f / %.1f MiB)", pct, doneMb, totalMb);
+        }
+        return String.format(java.util.Locale.US, "%.1f MiB extracted", doneMb);
+    }
+
+    /**
+     * Streams the bundled {@code assets/debian-seed-arm64.tar.zst} archive directly from
+     * {@link android.content.res.AssetManager} into {@code libvroot.so --strict-id0 -l} running
+     * {@code /bin/vroot-ctl import-stream <name> -} over stdin (zero extra disk copy, zero FIFO deadlock).
+     *
+     * @param forceOverwrite If {@code false}, returns immediately when Debian is already installed.
+     */
+    public static void installBundledSeedDebian(@NonNull Context context,
+                                                boolean forceOverwrite,
+                                                @Nullable ProgressListener listener) throws Exception {
+        ensureInitialized(context);
+        synchronized (SEED_INSTALL_LOCK) {
+            if (!forceOverwrite && isDebianInstalled(context)) {
+                return;
+            }
+            if (!hasBundledSeedDebian(context)) {
+                throw new IOException("Built-in seed Debian asset is not bundled in this build.");
+            }
+
+            long totalBytes = getBundledSeedDebianSize(context);
+            File rescueDir = getRescueContainerDir(context);
+            File rescueRootfs = getRescueRootfsDir(context);
+            ensureContainerAuxDirs(rescueDir);
+
+            File stageL2s = new File(getContainersBaseDir(context), ".staging-import/.l2s");
+            if (!stageL2s.isDirectory()) {
+                //noinspection ResultOfMethodCallIgnored
+                stageL2s.mkdirs();
+            }
+
+            List<String> cmd = new ArrayList<>(34);
+            cmd.add(getVrootBinaryPath(context));
+            cmd.add("--kill-on-exit");
+            cmd.add("--strict-id0");
+            cmd.add("-l");
+            cmd.add("-r");
+            cmd.add(rescueRootfs.getAbsolutePath());
+            cmd.add("-w");
+            cmd.add("/root");
+            cmd.add("-b");
+            cmd.add("/sys:/sys");
+            cmd.add("-b");
+            cmd.add(new File(rescueDir, "sysdata/sys_empty").getAbsolutePath() + ":/sys/fs/selinux");
+            cmd.add("-b");
+            cmd.add("/dev/urandom:/dev/random");
+            cmd.add("-b");
+            cmd.add(new File(rescueDir, "shm").getAbsolutePath() + ":/dev/shm");
+            cmd.add("-b");
+            cmd.add(getContainersBaseDir(context).getAbsolutePath() + ":/host-containers");
+            cmd.add("-b");
+            cmd.add(getHostTmpDir(context).getAbsolutePath() + ":/host-tmp");
+            cmd.add("--clean-env");
+            cmd.add("-E");
+            cmd.add("HOME=/root");
+            cmd.add("-E");
+            cmd.add("USER=root");
+            cmd.add("-E");
+            cmd.add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+            cmd.add("-E");
+            cmd.add("LANG=C.UTF-8");
+            cmd.add("-E");
+            cmd.add("TZ=" + resolveHostTimezone());
+            cmd.add("-E");
+            cmd.add("PROOT_L2S_DIR=" + stageL2s.getAbsolutePath());
+            cmd.add("--");
+            cmd.add("/bin/vroot-ctl");
+            cmd.add("import-stream");
+            cmd.add(SEED_DEBIAN_ASSET_NAME);
+            cmd.add("-");
+
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.directory(context.getFilesDir());
+            pb.redirectErrorStream(true);
+            Process proc = pb.start();
+
+            final StringBuilder logTail = new StringBuilder();
+            Thread logDrain = new Thread(() -> {
+                byte[] lbuf = new byte[4096];
+                try (InputStream err = proc.getInputStream()) {
+                    int n;
+                    while ((n = err.read(lbuf)) != -1) {
+                        String chunk = new String(lbuf, 0, n, StandardCharsets.UTF_8);
+                        synchronized (logTail) {
+                            logTail.append(chunk);
+                            if (logTail.length() > 4096) {
+                                logTail.delete(0, logTail.length() - 4096);
+                            }
+                        }
+                    }
+                } catch (IOException ignored) {
+                }
+            }, "vroot-seed-log-drain");
+            logDrain.setDaemon(true);
+            logDrain.start();
+
+            long written = 0L;
+            IOException streamError = null;
+            if (listener != null) {
+                listener.onProgress(0L, totalBytes);
+            }
+            try (InputStream assetIn = context.getAssets().open(SEED_DEBIAN_ASSET_NAME);
+                 OutputStream procIn = proc.getOutputStream()) {
+                byte[] buf = new byte[256 * 1024];
+                long lastNotifyMs = 0L;
+                int n;
+                while ((n = assetIn.read(buf)) != -1) {
+                    procIn.write(buf, 0, n);
+                    written += n;
+                    if (listener != null) {
+                        long now = System.currentTimeMillis();
+                        if (now - lastNotifyMs >= 64L || (totalBytes > 0 && written >= totalBytes)) {
+                            lastNotifyMs = now;
+                            listener.onProgress(written, totalBytes);
+                        }
+                    }
+                }
+                procIn.flush();
+            } catch (IOException e) {
+                streamError = e;
+            }
+
+            int rc = proc.waitFor();
+            try {
+                logDrain.join(5000L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+
+            String diag;
+            synchronized (logTail) {
+                diag = logTail.toString().trim();
+            }
+            if (rc != 0 || !isDebianInstalled(context)) {
+                String msg = "Seed Debian extraction failed (exit=" + rc + ")";
+                if (streamError != null) {
+                    msg += ": " + streamError.getMessage();
+                }
+                if (!diag.isEmpty()) {
+                    msg += "\n" + diag;
+                }
+                throw new IOException(msg);
+            }
+            if (streamError != null) {
+                throw streamError;
+            }
+
+            ensureContainerAuxDirs(getDebianContainerDir(context));
+            if (listener != null) {
+                listener.onProgress(totalBytes > 0 ? totalBytes : written, totalBytes);
+            }
+            Logger.logInfo(LOG_TAG, "Installed bundled seed Debian rootfs (" + written + " bytes streamed)");
+        }
     }
 
     @NonNull

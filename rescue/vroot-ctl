@@ -153,6 +153,16 @@ EOF
 decompress_stream() {
     name_lc="$(echo "$1" | tr 'A-Z' 'a-z')"
     src_path="$2"
+    if [ "$src_path" = "-" ]; then
+        case "$name_lc" in
+            *.tar.zst|*.tzst|*.zst) zstdcat ;;
+            *.tar.xz|*.txz|*.xz)    xz -dc ;;
+            *.tar.gz|*.tgz|*.gz)    gzip -dc ;;
+            *.tar.bz2|*.tbz2|*.bz2) bzip2 -dc ;;
+            *)                      cat ;;
+        esac
+        return
+    fi
     case "$name_lc" in
         *.tar.zst|*.tzst|*.zst)
             zstdcat "$src_path"
