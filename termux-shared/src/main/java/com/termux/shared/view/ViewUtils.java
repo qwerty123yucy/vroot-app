@@ -255,9 +255,14 @@ public class ViewUtils {
                                                      final int navBarColor) {
         Window window = activity.getWindow();
         if (window != null) {
-            if (Build.VERSION.SDK_INT < 35) {
-                window.setStatusBarColor(statusBarColor);
-                window.setNavigationBarColor(navBarColor);
+            window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | android.view.WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            window.setStatusBarColor(statusBarColor);
+            window.setNavigationBarColor(navBarColor);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                window.setStatusBarContrastEnforced(false);
+                window.setNavigationBarContrastEnforced(false);
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowInsetsController controller = window.getInsetsController();

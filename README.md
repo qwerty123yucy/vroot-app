@@ -11,8 +11,8 @@
 `vroot-app` (`com.vroot.app`) is a standalone Android terminal and `AArch64` Linux container host targeting Android 14–16+ (`minSdkVersion=24`, `compileSdkVersion=36`, `targetSdkVersion=36`). Powered by the `ptrace`-free [vroot](https://github.com/qwerty123yucy/vroot) runtime, it runs standard `AArch64` Linux containers (such as Debian 13 `trixie`) inside the modern `untrusted_app` SELinux sandbox without API 28 `execve` exemptions, without Termux's Bionic `$PREFIX` bootstrap, and without `sharedUserId`, allowing it to coexist side by side with `com.termux` on the same device.
 
 Two branches and release variants are maintained:
-- **`main` (`v0.3.0`)**: Minimal standalone build (~`6.3 MiB` APK), bundling only a `1.3 MB` static `rescue` rootfs (`busybox`, `zstdcat`, `vroot-ctl`) for zero-permission streaming import of any custom `AArch64` Linux rootfs archive.
-- **`seed-debian` (`v0.3.0-seed-debian`)**: Self-contained build (~`30.1 MiB` APK), bundling a clean `23.8 MiB` **Debian 13 (`trixie`) ARM64** seed rootfs (`apt`, `dpkg`, `bash`, `ca-certificates`, `curl`, `nano`, `less`, `procps`, `netbase`) that streams directly into place on first launch.
+- **`main` (`v0.3.1`)**: Minimal standalone build (~`6.3 MiB` APK), bundling only a `1.3 MB` static `rescue` rootfs (`busybox`, `zstdcat`, `vroot-ctl`) for zero-permission streaming import of any custom `AArch64` Linux rootfs archive.
+- **`seed-debian` (`v0.3.1-seed-debian`)**: Self-contained build (~`30.1 MiB` APK), bundling a clean `23.8 MiB` **Debian 13 (`trixie`) ARM64** seed rootfs (`apt`, `dpkg`, `bash`, `ca-certificates`, `curl`, `nano`, `less`, `procps`, `netbase`) that streams directly into place on first launch.
 
 ### 1. Relationship with Termux: What Was Reused vs. What Changed
 
@@ -75,8 +75,8 @@ bash scripts/build_seed_debian.sh
 `vroot-app`（`com.vroot.app`）是面向 Android 14–16+（`minSdkVersion=24`，`compileSdkVersion=36`，`targetSdkVersion=36`）的独立终端与 `AArch64` Linux 容器宿主应用。底层基于无 `ptrace` 的 [vroot](https://github.com/qwerty123yucy/vroot) 运行时，在标准现代 `untrusted_app` SELinux 沙盒内直接运行标准 `AArch64` Linux 容器（如 Debian 13 `trixie`），不依赖 API 28 执行权限豁免、不携带 Termux Bionic `$PREFIX` 引导包、不声明 `sharedUserId`，可与现有 `com.termux` 在同一台设备上并存运行。
 
 仓库维护两个分支与对应的发行版本：
-- **`main` 分支（`v0.3.0`）**：纯净轻量版（APK 约 `6.3 MiB`），仅内置 `1.3 MB` 静态 `rescue` 救援环境（`busybox`、`zstdcat`、`vroot-ctl`），可通过系统文件选择器零存储权限流式导入任意 `AArch64` Linux 根文件系统归档。
-- **`seed-debian` 分支（`v0.3.0-seed-debian`）**：整合种子环境版（APK 约 `30.1 MiB`），内置 `23.8 MiB` 精简版 **Debian 13 (`trixie`) ARM64** 根文件系统（含 `apt`、`dpkg`、`bash`、`ca-certificates`、`curl`、`nano`、`less`、`procps`、`netbase`），首次启动自动流式解包并直接进入 Debian 终端。
+- **`main` 分支（`v0.3.1`）**：纯净轻量版（APK 约 `6.3 MiB`），仅内置 `1.3 MB` 静态 `rescue` 救援环境（`busybox`、`zstdcat`、`vroot-ctl`），可通过系统文件选择器零存储权限流式导入任意 `AArch64` Linux 根文件系统归档。
+- **`seed-debian` 分支（`v0.3.1-seed-debian`）**：整合种子环境版（APK 约 `30.1 MiB`），内置 `23.8 MiB` 精简版 **Debian 13 (`trixie`) ARM64** 根文件系统（含 `apt`、`dpkg`、`bash`、`ca-certificates`、`curl`、`nano`、`less`、`procps`、`netbase`），首次启动自动流式解包并直接进入 Debian 终端。
 
 ### 1. 与 Termux 的关系：复用了什么，改写了什么
 
