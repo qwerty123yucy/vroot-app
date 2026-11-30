@@ -489,6 +489,8 @@ def find_replaceable_entries(apk_path: str) -> tuple[set[str], set[str], set[str
 def build_and_validate_aab(unsigned_apk: str, work_dir: str):
     """Build Play Store App Bundle (.aab) with PAGE_ALIGNMENT_16K, validate with bundletool, and v1 JAR-sign."""
     if not os.path.isfile(BUNDLETOOL_JAR):
+        if os.environ.get("VROOT_REQUIRE_AAB", "0") == "1":
+            raise FileNotFoundError(f"bundletool is required (VROOT_REQUIRE_AAB=1) but missing at {BUNDLETOOL_JAR}")
         print(f"    [skip AAB] bundletool not found at {BUNDLETOOL_JAR}")
         return
 
