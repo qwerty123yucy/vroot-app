@@ -1,62 +1,133 @@
 # vroot-app (`com.vroot.app`)
 
-面向 Android 14–16+（`compileSdkVersion=36`，`targetSdkVersion=36`）的独立 `vroot` 终端与容器宿主应用。不携带 Termux Bionic 引导包、不声明 `sharedUserId`、不依赖 API 28 执行权限兼容模式，符合 Google Play 2026 新应用目标 API、16 KB 页对齐、Predictive Back 与权限合规基线，可与现有 `com.termux` 在同一台手机上并存运行。
-
-- **`main` 分支**：轻量版（仅内置约 1.3 MB 静态 `rescue` 救援环境，支持通过系统文件选择器流式导入任意 ARM64 Debian 根文件系统）。
-- **`seed-debian` 分支**：自带精简版 Debian 13 (`trixie`) ARM64 种子环境，首次启动自动解包进入开箱即用的 Debian 终端。
+[English](#english) · [简体中文](#简体中文)
 
 ---
 
-## 1. 设计与权限边界
+<a id="english"></a>
 
-### 1.1 不依赖 API 28 的执行路径
-- **`libvroot.so` 置于 `apk_data_file`**：构建时将静态 16 KB 对齐的 `/root/vroot/build/vroot` 剥离符号后打包为 `lib/arm64-v8a/libvroot.so`（`extractNativeLibs="true"`）。系统安装时将其提取到 `ApplicationInfo.nativeLibraryDir`（SELinux 标签 `apk_data_file`），在 `targetSdkVersion=36`（标准 `untrusted_app` 域）下具备合法的内核 `execve`（`execute_no_trans`）权限；容器内部后续所有 `execve` 交接均通过 `/proc/self/exe` 回到该二进制。
-- **客户机代码加载与远期回退**：Debian 根文件系统位于应用私有目录 `files/containers/debian/rootfs`（`app_data_file`）。当前 Android 系统允许对只读打开的 `app_data_file` 执行 `mmap(PROT_READ | PROT_EXEC, MAP_PRIVATE)`，客户机 ELF 与动态库保持纯文件映射（`Private_Dirty = 0`）；若未来系统收紧 `app_data_file:file execute`，`vroot` 启动探针会自动启用仅针对非匿名 `PROT_EXEC` `mmap` 的 BPF 谓词，通过匿名 `execmem` + `pread64` + AArch64 I-Cache 同步完成回退加载。
+## English
 
-### 1.2 Google Play 上架合规与 Android 16 (API 36) 适配
-- **目标 API、Edge-to-Edge 与 Predictive Back**：`minSdkVersion=24`，`compileSdkVersion=36`，`targetSdkVersion=36`。全部 5 个 Activity（`TermuxActivity`、`SettingsActivity`、`ReportActivity`、`HelpActivity`、`TextIOActivity`）均启用 `resizeableActivity="true"`、消费 API 30+ `WindowInsets.Type.systemBars() | displayCutout() | ime()`，并接入公开 API 33+ `OnBackInvokedDispatcher`（`android:enableOnBackInvokedCallback="true"`）以适配 Android 16 默认启用的预测性返回手势。
-- **受限权限清零与显式引导**：不申请 `WRITE_EXTERNAL_STORAGE`、`MANAGE_EXTERNAL_STORAGE`、`REQUEST_INSTALL_PACKAGES` 及受限权限 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（电池优化改由设置页跳转系统 `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` 引导）；移除未适配的 `LEANBACK_LAUNCHER` 声明；前台服务声明 `FOREGROUND_SERVICE_SPECIAL_USE` 及明确的 `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` 用途说明；可选悬浮窗在跳转 `ACTION_MANAGE_OVERLAY_PERMISSION` 前先弹出用途说明与确认框；内置离线 [隐私政策](PRIVACY.md) 与开源许可说明。
-- **零非 SDK 反射绕过**：移除原 `termux-shared` 中的 `org.lsposed.hiddenapibypass`（构建阶段同步从 DEX 剥离）及对 `android.os.SELinux`、`ApplicationInfo.seInfo`、`Process.pid` 的隐藏反射，SELinux 上下文直接读取标准 `/proc/self/attr/current`。
-- **零存储权限导入**：根文件系统归档通过系统文件选择器（`ACTION_OPEN_DOCUMENT`）经应用内匿名命名管道（FIFO）直接流式送入 `libvroot.so --strict-id0 -l` 解包，不产生双倍临时文件占用；同时保留 `DocumentsProvider`（`com.vroot.app.documents`）供系统「文件」应用直接访问容器与主目录。
-- **16 KB 页对齐与 AAB 产物**：构建脚本同步生成经过 `zipalign -c -P 16` + `apksigner` 校验的 `build/vroot-app.apk` 与经过 `bundletool validate`（`PAGE_ALIGNMENT_16K`）校验的 Google Play 应用包 `build/vroot-app.aab`。
+`vroot-app` (`com.vroot.app`) is a standalone Android terminal and `AArch64` Linux container host targeting Android 14–16+ (`minSdkVersion=24`, `compileSdkVersion=36`, `targetSdkVersion=36`). Powered by the `ptrace`-free [vroot](https://github.com/qwerty123yucy/vroot) runtime, it runs standard `AArch64` Linux containers (such as Debian 13 `trixie`) inside the modern `untrusted_app` SELinux sandbox without API 28 `execve` exemptions, without Termux's Bionic `$PREFIX` bootstrap, and without `sharedUserId`, allowing it to coexist side by side with `com.termux` on the same device.
+
+Two branches and release variants are maintained:
+- **`main` (`v0.3.0`)**: Minimal standalone build (~`6.3 MiB` APK), bundling only a `1.3 MB` static `rescue` rootfs (`busybox`, `zstdcat`, `vroot-ctl`) for zero-permission streaming import of any custom `AArch64` Linux rootfs archive.
+- **`seed-debian` (`v0.3.0-seed-debian`)**: Self-contained build (~`30.1 MiB` APK), bundling a clean `23.8 MiB` **Debian 13 (`trixie`) ARM64** seed rootfs (`apt`, `dpkg`, `bash`, `ca-certificates`, `curl`, `nano`, `less`, `procps`, `netbase`) that streams directly into place on first launch.
+
+### 1. Relationship with Termux: What Was Reused vs. What Changed
+
+`vroot-app` derives its Android terminal UI layer from [`termux/termux-app`](https://github.com/termux/termux-app) under **GNU GPLv3**, while replacing the underlying execution model, bootstrap userland, and Android sandbox integration.
+
+#### 1.1 Reused & Customized from `termux-app`
+1. **Terminal Emulator & View Engine (`terminal-emulator`, `terminal-view`)**:
+   - VT100/xterm escape parser, transcript ring buffer, JNI PTY allocation (`libtermux.so`, rebuilt with 16 KB ELF segment alignment), touch text selection, pinch-to-zoom, OSC 8 hyperlinks, and multi-line URL detection.
+   - **Custom terminal enhancements included**: DECSET 2026 synchronized output, document-row-anchored sub-pixel scrolling via `OverScroller`, `soft-keyboard-pan-main-screen` (avoids spurious PTY `SIGWINCH` reflows on IME toggle), pixel-aligned `CustomGlyphRenderer` (Box Drawing, Block Elements, Braille, Powerline), and an embedded `JetBrainsMonoNL` + `NotoSansSymbols2` + `SymbolsNerdFontMono` font fallback chain.
+2. **Session Host & Configuration Shell (`app`, `termux-shared`)**:
+   - `TermuxActivity` left session drawer, `TermuxService` foreground session lifecycle and wakelock controls, dual-row `ExtraKeysView` (including a `SCROLL` mode key), `termux.properties` / `colors.properties` styling support, `DocumentsProvider` (`com.vroot.app.documents`) for Android's system Files app, and `ReportActivity` Markdown diagnostics.
+
+#### 1.2 Fundamentally Different from `termux-app`
+| Dimension | Upstream `termux-app` (`com.termux`) | `vroot-app` (`com.vroot.app`) |
+| :--- | :--- | :--- |
+| **Target SDK & SELinux Domain** | Locked at `targetSdkVersion=28` (`untrusted_app_27`) to retain legacy `execve()` exemptions on writable `app_data_file` paths. | `targetSdkVersion=36` (Android 16, standard `untrusted_app` domain); zero legacy SDK exemptions. |
+| **Execution Architecture** | Direct kernel `execve()` on Bionic binaries inside `/data/data/com.termux/files/usr/bin`; running Debian/Ubuntu requires `proot` (`ptrace` tracer with 4 context switches per syscall). | Packages static 16 KB-aligned `vroot` as `lib/arm64-v8a/libvroot.so` (`apk_data_file`, legal kernel `execve`); loads guest ELF & glibc libraries in user space via `mmap(PROT_EXEC)` (with automatic `execmem` fallback) and virtualizes syscalls in-process via `SECCOMP_RET_TRAP` (`SIGSYS`). |
+| **Userland & Bootstrap** | Ships ~`30 MB` Bionic `$PREFIX` bootstrap (`libtermux-bootstrap.so`); packages must be cross-patched for Bionic libc and hardcoded `/data/data/com.termux` paths. | **Zero Bionic bootstrap**: runs unmodified upstream `AArch64` glibc distributions (e.g. standard Debian `apt`/`dpkg` packages) directly at virtual `/`. |
+| **Package Identity & Plugins** | `com.termux` with `sharedUserId="com.termux"` and cross-app `Termux:API` / `Boot` / `Float` / `Styling` / `Tasker` / `Widget` plugin couplings. | Independent `com.vroot.app`, no `sharedUserId`, dead plugin code/XMLs removed; installs and runs alongside `com.termux` without conflict. |
+| **Permissions & Non-SDK APIs** | Requests storage / battery-whitelist / package-install permissions and bundles `org.lsposed.hiddenapibypass` + `SELinux` reflection. | Strips `hiddenapibypass` and all hidden `SELinux`/`ApplicationInfo` reflections (reads `/proc/self/attr/current`); requests **zero** storage permissions (SAF FIFO streaming) and **zero** `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`. |
+| **Android 15/16 UX & Additions** | Legacy `onBackPressed()` and pre-API-35 window insets. | Android 16 `OnBackInvokedDispatcher` Predictive Back, Edge-to-Edge `WindowInsets` across all activities, live drawer process inspection (`debian · bash`, `rescue · sh`), offline HTML help, and an optional 31dp background floating quick-return icon. |
+
+### 2. Quick Start & Container Management
+
+1. **First Launch**:
+   - **`main` build**: Unpacks `assets/rescue-rootfs.zip` (`1.3 MB`) in ~`0.1 s` and opens the `rescue` shell.
+   - **`seed-debian` build**: Automatically streams `assets/debian-seed-arm64.tar.zst` (`23.8 MiB`) from `AssetManager` into `libvroot.so --strict-id0 -l` with a progress bar (without duplicating the archive on disk, and never overwriting an existing Debian installation) and opens an interactive Debian 13 `bash -l` session.
+2. **Importing or Resetting Debian**:
+   - **Import custom rootfs**: Long-press terminal → **More...** → **Import Debian Rootfs** (or **Settings → Import Debian Rootfs...**) and pick any `.tar.zst`, `.tar.xz`, `.tar.gz`, or `.tar` archive (supports `proot-distro backup` archives and standard `AArch64` rootfs tarballs, preserving `.l2s` hardlinks).
+   - **Offline reset (`seed-debian` build)**: **Settings → Reset to Built-in Seed Debian** restores a clean Debian 13 environment offline.
+3. **Session Modes**:
+   - **Tap `NEW`**: Opens `debian` if installed, otherwise `rescue`.
+   - **Long-press `NEW`**: Choose *Named Session*, *Rescue Shell*, or *Host Shell* (`/system/bin/sh`).
+   - **Native ADB inside container**: `vroot` remaps glibc `__NR_accept (202)` to Android Zygote-allowed `__NR_accept4 (242)`, allowing Debian's `/usr/bin/adb` server and wireless pairing to run directly inside the container.
+
+### 3. Build & Verification
+
+```bash
+# Build 16 KB-aligned standalone APK (build/vroot-app.apk) and validated Play App Bundle (build/vroot-app.aab)
+python3 scripts/build_apk.py
+
+# Run all 204+ offline unit tests
+python3 scripts/run_tests.py
+
+# (seed-debian branch only) Rebuild minimal Debian 13 (trixie) arm64 seed archive
+bash scripts/build_seed_debian.sh
+```
+
+### 4. Privacy & License
+
+- **Privacy**: Zero analytics, telemetry, or data collection — see [PRIVACY.md](PRIVACY.md).
+- **License**: `vroot-app` is licensed under [GNU GPLv3](LICENSE.md) (with upstream attribution to [Termux](https://github.com/termux/termux-app)); the embedded [`vroot`](https://github.com/qwerty123yucy/vroot) container runtime is licensed under MIT.
 
 ---
 
-## 2. 终端交互与悬浮窗
+<a id="简体中文"></a>
 
-界面与交互逻辑与定制版 `termux-app` 保持一致：
-- **字体与自绘符号**：内置 JetBrainsMonoNL、NotoSansSymbols2 与 SymbolsNerdFontMono 回退链，保留 `CustomGlyphRenderer`（Box Drawing / Block / Braille / Powerline 像素对齐绘制）。
-- **滚动、键盘与链接**：保留文档行锚定平滑滚动（`OverScroller`）、软键盘弹出主屏平移不重排（`soft-keyboard-pan-main-screen`）、OSC 8 超链接与跨行 URL 点击识别、双行扩展按键栏（含 `SCROLL` `⇳`）及返回手势开关左侧会话抽屉。
-- **侧边栏实时进程与后台呼吸悬浮窗**：保留 `SessionProcessInspector`（自动显示 `debian · bash`、`debian · agy`、`rescue · sh`）及 31dp 无边框自由放置悬浮图标（支持通知栏 `Show float / Hide float` 与设置页独立开关；悬浮图标与桌面图标采用青色 `>` 提示符以便与并存的 `Termux` 区分）。
+## 简体中文
 
----
+`vroot-app`（`com.vroot.app`）是面向 Android 14–16+（`minSdkVersion=24`，`compileSdkVersion=36`，`targetSdkVersion=36`）的独立终端与 `AArch64` Linux 容器宿主应用。底层基于无 `ptrace` 的 [vroot](https://github.com/qwerty123yucy/vroot) 运行时，在标准现代 `untrusted_app` SELinux 沙盒内直接运行标准 `AArch64` Linux 容器（如 Debian 13 `trixie`），不依赖 API 28 执行权限豁免、不携带 Termux Bionic `$PREFIX` 引导包、不声明 `sharedUserId`，可与现有 `com.termux` 在同一台设备上并存运行。
 
-## 3. 使用与导入 Debian 容器
+仓库维护两个分支与对应的发行版本：
+- **`main` 分支（`v0.3.0`）**：纯净轻量版（APK 约 `6.3 MiB`），仅内置 `1.3 MB` 静态 `rescue` 救援环境（`busybox`、`zstdcat`、`vroot-ctl`），可通过系统文件选择器零存储权限流式导入任意 `AArch64` Linux 根文件系统归档。
+- **`seed-debian` 分支（`v0.3.0-seed-debian`）**：整合种子环境版（APK 约 `30.1 MiB`），内置 `23.8 MiB` 精简版 **Debian 13 (`trixie`) ARM64** 根文件系统（含 `apt`、`dpkg`、`bash`、`ca-certificates`、`curl`、`nano`、`less`、`procps`、`netbase`），首次启动自动流式解包并直接进入 Debian 终端。
 
-1. **首次启动（内置 `rescue` 环境）**  
-   安装 `build/vroot-app.apk` 后打开 `vroot`，首次启动会在约 0.1 秒内解包内置 `assets/rescue-rootfs.zip`（约 1.3 MB，含静态 `busybox`、静态 `zstdcat` 与 `vroot-ctl`），并通过 `libvroot.so` 进入救援容器终端，可直接查看当前内核、虚拟 `uid=0` 与 `untrusted_app` SELinux 上下文。
-2. **导入现有或全新 Debian 根文件系统**  
-   - 在终端内长按 → **More...** → **Import Debian Rootfs**，在系统文件选择器中选取 `.tar.zst`、`.tar.xz`、`.tar.gz` 或 `.tar` 归档（支持 `/sdcard/Download/termux-migration/debian-proot.tar.zst` 这类 `proot-distro backup` 归档，也支持标准 Debian ARM64 rootfs 归档）。
-   - 导入过程在 `libvroot.so --strict-id0 -l` 下流式执行，自动识别目录层级、保留或转换 `.l2s` 硬链接并补齐 `/etc/resolv.conf`，完成后自动打开 Debian 会话。
-3. **多模式新建会话与一键进 `rescue`**  
-   - 单击左侧抽屉 **New** 按钮：进入默认容器（已安装 Debian 时直接进入 Debian，否则进入 `rescue`）。
-   - 直接进入 `rescue` 救援环境：支持 **终端长按 → More... → Rescue Shell**、**Settings → Open Rescue Shell**、**桌面长按 `vroot` 图标 → Rescue Shell**，以及左侧抽屉长按 **New** 按钮。
-   - 宿主原生调试：左侧抽屉长按 **New** 按钮可打开 `Host Shell (/system/bin/sh)`。
-   - 容器内原生运行 ADB：`vroot` 已将 glibc `__NR_accept (202)` 转译为 Android Zygote 允许的 `__NR_accept4 (242)`，容器内可直接运行 Debian `/usr/bin/adb` 守护进程与无线配对。
+### 1. 与 Termux 的关系：复用了什么，改写了什么
 
----
+`vroot-app` 的 Android 终端界面层衍生自 [`termux/termux-app`](https://github.com/termux/termux-app)（遵循 **GNU GPLv3**），同时重写了底层容器执行路径、用户态环境与现代 Android 沙盒适配。
 
-## 4. 构建与测试
+#### 1.1 复用并增强自 `termux-app` 的部分
+1. **终端模拟器与视图渲染层（`terminal-emulator`、`terminal-view`）**：
+   - 保留 VT100/xterm 转义序列解析、回滚缓冲区、PTY JNI 分配（`libtermux.so`，已按 16 KB ELF 段对齐编译）、触摸选词、双指缩放、OSC 8 超链接与跨行 URL 点击识别。
+   - **包含的定制终端增强**：DECSET 2026 同步输出支持、基于文档行锚定的 `OverScroller` 亚像素平滑滚动、软键盘弹出主屏平移不触发多余 `SIGWINCH` 重排（`soft-keyboard-pan-main-screen`）、像素对齐自绘符号渲染器 `CustomGlyphRenderer`（Box Drawing / Block / Braille / Powerline），以及内置 `JetBrainsMonoNL` + `NotoSansSymbols2` + `SymbolsNerdFontMono` 字体回退链。
+2. **会话宿主与配置外壳（`app`、`termux-shared`）**：
+   - 保留 `TermuxActivity` 左侧会话抽屉、`TermuxService` 前台会话保活与唤醒锁控制、双行扩展按键栏 `ExtraKeysView`（含 `SCROLL` `⇳` 滚动模式键）、`termux.properties` / `colors.properties` 样式配置、`DocumentsProvider`（`com.vroot.app.documents`）系统「文件」应用集成，以及 `ReportActivity` Markdown 诊断报告页。
+
+#### 1.2 与 `termux-app` 存在本质差异的部分
+| 维度 | 上游 `termux-app` (`com.termux`) | `vroot-app` (`com.vroot.app`) |
+| :--- | :--- | :--- |
+| **目标 API 与 SELinux 沙盒** | 锁定在 `targetSdkVersion=28`（`untrusted_app_27`），依赖旧版对私有可写目录 `app_data_file` 直接 `execve()` 的历史豁免。 | `targetSdkVersion=36`（Android 16，标准现代 `untrusted_app` 域），不依赖任何旧版 SDK 豁免。 |
+| **底层执行架构** | 直接对 `/data/data/com.termux/files/usr/bin` 下的 Bionic 二进制调用 `execve()`；运行 Debian/Ubuntu 需借助 `proot`（基于 `ptrace` 跨进程拦截，单次系统调用伴随 4 次上下文切换）。 | 将静态 16 KB 对齐的 `vroot` 置于 `lib/arm64-v8a/libvroot.so`（`apk_data_file`，具备合法内核 `execve` 权限）；客户机 ELF 与 glibc 动态库经用户态 `mmap(PROT_EXEC)`（及自动匿名 `execmem` 回退）加载，系统调用在进程内经 `SECCOMP_RET_TRAP`（`SIGSYS`）直接分发。 |
+| **用户态环境与引导包** | 内置约 `30 MB` Android Bionic `$PREFIX` 引导包（`libtermux-bootstrap.so`），软件包需针对 Bionic libc 与硬编码 `/data/data/com.termux` 路径专门打补丁编译。 | **完全移除 Bionic 引导包**：在虚拟 `/` 下直接运行未经修改的标准上游 `AArch64` glibc 发行版（直接使用官方 Debian `apt`/`dpkg` 仓库）。 |
+| **包名隔离与插件体系** | 使用 `com.termux` 与 `sharedUserId="com.termux"`，耦合 `Termux:API` / `Boot` / `Float` / `Styling` / `Tasker` / `Widget` 外部插件。 | 独立包名 `com.vroot.app`，移除 `sharedUserId` 及全部遗留插件类与 XML 资源，可与手机上已安装的 `com.termux` 无冲突并存。 |
+| **权限边界与非 SDK 接口** | 申请外部存储、电池白名单弹窗与安装包等权限，携带 `org.lsposed.hiddenapibypass` 及隐藏 `SELinux` 反射。 | 构建阶段剥离 `hiddenapibypass` 及全部隐藏反射（SELinux 上下文直接读取 `/proc/self/attr/current`）；**零**外部存储权限（SAF 流式管道导入）、**零** `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`。 |
+| **Android 15/16 交互与新增能力** | 传统 `onBackPressed()` 与旧版窗口边距处理。 | 接入 Android 16 `OnBackInvokedDispatcher` 预测性返回手势、全页面 Edge-to-Edge `WindowInsets` 适配、侧边栏实时进程名检测（`debian · bash`、`rescue · sh`）、内置离线文档页，以及可选的 31dp 后台悬浮快速返回图标。 |
+
+### 2. 使用与容器管理
+
+1. **首次启动**：
+   - **`main` 纯净版**：约 `0.1` 秒内解包内置 `assets/rescue-rootfs.zip`（`1.3 MB`）进入 `rescue` 救援终端。
+   - **`seed-debian` 种子版**：首次打开且尚无 Debian 容器时，自动将未压缩存储的 `assets/debian-seed-arm64.tar.zst`（`23.8 MiB`）从 `AssetManager` 直接流式送入 `libvroot.so --strict-id0 -l` 解包（显示实时百分比进度条，不产生双倍临时文件，且若已有 Debian 容器绝不覆盖），完成后直接进入 Debian 13 `bash -l` 会话。
+2. **导入或离线重置 Debian**：
+   - **导入自定义根文件系统**：终端内长按 → **More...** → **Import Debian Rootfs**（或 **Settings → Import Debian Rootfs...**），选择 `.tar.zst`、`.tar.xz`、`.tar.gz` 或 `.tar` 归档（兼容 `proot-distro backup` 备份与标准 `AArch64` rootfs，自动保留 `.l2s` 硬链接）。
+   - **离线重置（`seed-debian` 版）**：**Settings → Reset to Built-in Seed Debian** 可随时离线恢复干净的内置 Debian 13 环境。
+3. **多模式会话**：
+   - **单击左侧抽屉 `NEW`**：已安装 Debian 时进入 Debian，否则进入 `rescue`。
+   - **长按左侧抽屉 `NEW`**：可选择命名会话、`Rescue Shell` 或宿主原生 `Host Shell (/system/bin/sh)`。
+   - **容器内原生运行 ADB**：`vroot` 已将 glibc `__NR_accept (202)` 转译为 Android Zygote 允许的 `__NR_accept4 (242)`，容器内可直接运行 Debian `/usr/bin/adb` 守护进程与无线配对。
+
+### 3. 构建与测试
 
 ```bash
 # 离线编译（API 36）、剥离非 SDK 绕过类、16 KB 对齐并签名生成：
 #   - build/vroot-app.apk（直装 APK，zipalign -P 16 + apksigner 校验）
-#   - build/vroot-app.aab（Google Play App Bundle，PAGE_ALIGNMENT_16K + bundletool validate 校验）
-python3 /root/vroot-app/scripts/build_apk.py
+#   - build/vroot-app.aab（App Bundle，PAGE_ALIGNMENT_16K + bundletool validate 校验）
+python3 scripts/build_apk.py
 
 # 运行本地离线单元测试
-python3 /root/vroot-app/scripts/run_tests.py
+python3 scripts/run_tests.py
 
-# （可选，需开启 avf）在原生 ARM64 Linux 内核上验证 ANON_EXEC 回退与 FIFO .tar.zst 流式导入
-bash /root/vroot-app/scripts/test_avf_e2e.sh
+# （仅 seed-debian 分支）重新构建精简版 Debian 13 (trixie) arm64 种子归档
+bash scripts/build_seed_debian.sh
 ```
+
+### 4. 隐私与许可证
+
+- **隐私说明**：无任何统计、遥测或个人数据收集，详见 [PRIVACY.md](PRIVACY.md)。
+- **开源许可**：`vroot-app` 遵循 [GNU GPLv3](LICENSE.md)（致谢上游 [Termux](https://github.com/termux/termux-app)）；内置的 [`vroot`](https://github.com/qwerty123yucy/vroot) 容器运行时遵循 MIT 许可证。

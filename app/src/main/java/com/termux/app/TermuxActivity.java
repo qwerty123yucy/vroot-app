@@ -471,6 +471,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
     @Override
     public void onDestroy() {
+        TermuxInstaller.dismissActiveDialog();
         BackNavigationUtils.unregister(this, mBackCallbackToken);
         mBackCallbackToken = null;
         super.onDestroy();
