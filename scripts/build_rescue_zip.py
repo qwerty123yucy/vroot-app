@@ -51,16 +51,21 @@ def main():
         target = ("../" * depth) + "bin/busybox"
         symlinks.append(f"{target}<-{rel}")
 
+    def put_deterministic(zf: zipfile.ZipFile, arcname: str, data: bytes | str):
+        zi = zipfile.ZipInfo(arcname, date_time=(1981, 1, 1, 1, 1, 0))
+        zi.compress_type = zipfile.ZIP_DEFLATED
+        zf.writestr(zi, data, compress_type=zipfile.ZIP_DEFLATED)
+
     with zipfile.ZipFile(OUT_ZIP, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        zf.writestr("bin/busybox", busybox_bytes)
-        zf.writestr("bin/zstdcat", zstdcat_bytes)
-        zf.writestr("bin/vroot-ctl", vroot_ctl_bytes)
-        zf.writestr("etc/profile", profile_bytes)
-        zf.writestr("etc/passwd", "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n")
-        zf.writestr("etc/group", "root:x:0:\nnogroup:x:65534:\n")
-        zf.writestr("etc/resolv.conf", "nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
-        zf.writestr("etc/hosts", "127.0.0.1 localhost\n::1 localhost\n")
-        zf.writestr("SYMLINKS.txt", "\n".join(symlinks) + "\n")
+        put_deterministic(zf, "bin/busybox", busybox_bytes)
+        put_deterministic(zf, "bin/zstdcat", zstdcat_bytes)
+        put_deterministic(zf, "bin/vroot-ctl", vroot_ctl_bytes)
+        put_deterministic(zf, "etc/profile", profile_bytes)
+        put_deterministic(zf, "etc/passwd", "root:x:0:0:root:/root:/bin/sh\nnobody:x:65534:65534:nobody:/nonexistent:/bin/false\n")
+        put_deterministic(zf, "etc/group", "root:x:0:\nnogroup:x:65534:\n")
+        put_deterministic(zf, "etc/resolv.conf", "nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+        put_deterministic(zf, "etc/hosts", "127.0.0.1 localhost\n::1 localhost\n")
+        put_deterministic(zf, "SYMLINKS.txt", "\n".join(symlinks) + "\n")
 
     zip_sha = hashlib.sha256(open(OUT_ZIP, "rb").read()).hexdigest()[:24]
     vroot_sha = hashlib.sha256(open(LIBVROOT_OUT, "rb").read()).hexdigest()[:16]

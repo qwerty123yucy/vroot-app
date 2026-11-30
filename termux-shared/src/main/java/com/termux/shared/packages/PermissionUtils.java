@@ -104,11 +104,15 @@ public class PermissionUtils {
         return powerManager.isIgnoringBatteryOptimizations(context.getPackageName());
     }
 
-    @SuppressLint("BatteryLife")
     public static void requestDisableBatteryOptimizations(Activity activity, int requestCode) {
-        Intent intent = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-        intent.setData(Uri.parse("package:" + activity.getPackageName()));
-        activity.startActivityForResult(intent, requestCode);
+        Intent intent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+        try {
+            activity.startActivityForResult(intent, requestCode);
+        } catch (Exception e) {
+            Intent fallback = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + activity.getPackageName()));
+            activity.startActivityForResult(fallback, requestCode);
+        }
     }
 
 }

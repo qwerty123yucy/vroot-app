@@ -259,13 +259,13 @@ public final class TermuxConstants {
      * Termux organization variables.
      */
 
-    /** Termux Github organization name */
-    public static final String TERMUX_GITHUB_ORGANIZATION_NAME = "termux"; // Default: "termux"
-    /** Termux Github organization url */
-    public static final String TERMUX_GITHUB_ORGANIZATION_URL = "https://github.com" + "/" + TERMUX_GITHUB_ORGANIZATION_NAME; // Default: "https://github.com/termux"
+    /** vroot Github organization name */
+    public static final String TERMUX_GITHUB_ORGANIZATION_NAME = "qwerty123yucy";
+    /** vroot Github organization url */
+    public static final String TERMUX_GITHUB_ORGANIZATION_URL = "https://github.com" + "/" + TERMUX_GITHUB_ORGANIZATION_NAME;
 
     /** F-Droid packages base url */
-    public static final String FDROID_PACKAGES_BASE_URL = "https://f-droid.org/en/packages"; // Default: "https://f-droid.org/en/packages"
+    public static final String FDROID_PACKAGES_BASE_URL = "https://f-droid.org/en/packages";
 
 
 
@@ -275,18 +275,22 @@ public final class TermuxConstants {
      * Termux and its plugin app and package names and urls.
      */
 
-    /** Termux app name */
+    /** App name */
     public static final String TERMUX_APP_NAME = "vroot"; // Standalone vroot app
-    /** Termux package name */
+    /** Package name */
     public static final String TERMUX_PACKAGE_NAME = "com.vroot.app"; // Coexists cleanly alongside com.termux
-    /** Termux Github repo name */
-    public static final String TERMUX_GITHUB_REPO_NAME = "termux-app"; // Default: "termux-app"
-    /** Termux Github repo url */
-    public static final String TERMUX_GITHUB_REPO_URL = TERMUX_GITHUB_ORGANIZATION_URL + "/" + TERMUX_GITHUB_REPO_NAME; // Default: "https://github.com/termux/termux-app"
-    /** Termux Github issues repo url */
-    public static final String TERMUX_GITHUB_ISSUES_REPO_URL = TERMUX_GITHUB_REPO_URL + "/issues"; // Default: "https://github.com/termux/termux-app/issues"
-    /** Termux F-Droid package url */
-    public static final String TERMUX_FDROID_PACKAGE_URL = FDROID_PACKAGES_BASE_URL + "/" + TERMUX_PACKAGE_NAME; // Default: "https://f-droid.org/en/packages/com.termux"
+    /** vroot-app Github repo name */
+    public static final String TERMUX_GITHUB_REPO_NAME = "vroot-app";
+    /** vroot-app Github repo url */
+    public static final String TERMUX_GITHUB_REPO_URL = TERMUX_GITHUB_ORGANIZATION_URL + "/" + TERMUX_GITHUB_REPO_NAME;
+    /** vroot-app Github issues repo url */
+    public static final String TERMUX_GITHUB_ISSUES_REPO_URL = TERMUX_GITHUB_REPO_URL + "/issues";
+    /** vroot runtime Github repo url */
+    public static final String VROOT_RUNTIME_GITHUB_REPO_URL = TERMUX_GITHUB_ORGANIZATION_URL + "/vroot";
+    /** vroot Privacy Policy url */
+    public static final String VROOT_PRIVACY_POLICY_URL = TERMUX_GITHUB_REPO_URL + "/blob/main/PRIVACY.md";
+    /** F-Droid package url */
+    public static final String TERMUX_FDROID_PACKAGE_URL = FDROID_PACKAGES_BASE_URL + "/" + TERMUX_PACKAGE_NAME;
 
 
     /** Termux:API app name */
@@ -485,41 +489,41 @@ public final class TermuxConstants {
      * Termux miscellaneous urls.
      */
 
-    /** Termux Site */
-    public static final String TERMUX_SITE = TERMUX_APP_NAME + " Site"; // Default: "Termux Site"
+    /** vroot Site */
+    public static final String TERMUX_SITE = TERMUX_APP_NAME + " Repository";
 
-    /** Termux Site url */
-    public static final String TERMUX_SITE_URL = "https://termux.dev"; // Default: "https://termux.dev"
+    /** vroot Site url */
+    public static final String TERMUX_SITE_URL = TERMUX_GITHUB_REPO_URL;
 
-    /** Termux Wiki */
-    public static final String TERMUX_WIKI = TERMUX_APP_NAME + " Wiki"; // Default: "Termux Wiki"
+    /** vroot Documentation */
+    public static final String TERMUX_WIKI = TERMUX_APP_NAME + " Documentation";
 
-    /** Termux Wiki url */
-    public static final String TERMUX_WIKI_URL = "https://wiki.termux.com"; // Default: "https://wiki.termux.com"
+    /** vroot Documentation url */
+    public static final String TERMUX_WIKI_URL = TERMUX_GITHUB_REPO_URL + "#readme";
 
-    /** Termux Github wiki repo url */
-    public static final String TERMUX_GITHUB_WIKI_REPO_URL = TERMUX_GITHUB_REPO_URL + "/wiki"; // Default: "https://github.com/termux/termux-app/wiki"
+    /** vroot Github wiki repo url */
+    public static final String TERMUX_GITHUB_WIKI_REPO_URL = TERMUX_GITHUB_REPO_URL + "#readme";
 
-    /** Termux Packages wiki repo url */
-    public static final String TERMUX_PACKAGES_GITHUB_WIKI_REPO_URL = TERMUX_PACKAGES_GITHUB_REPO_URL + "/wiki"; // Default: "https://github.com/termux/termux-packages/wiki"
-
-
-    /** Termux support email url */
-    public static final String TERMUX_SUPPORT_EMAIL_URL = "support@termux.dev"; // Default: "support@termux.dev"
-
-    /** Termux support email mailto url */
-    public static final String TERMUX_SUPPORT_EMAIL_MAILTO_URL = "mailto:" + TERMUX_SUPPORT_EMAIL_URL; // Default: "mailto:support@termux.dev"
+    /** vroot runtime docs url */
+    public static final String TERMUX_PACKAGES_GITHUB_WIKI_REPO_URL = VROOT_RUNTIME_GITHUB_REPO_URL + "#readme";
 
 
-    /** Termux Reddit subreddit */
-    public static final String TERMUX_REDDIT_SUBREDDIT = "r/termux"; // Default: "r/termux"
+    /** Support url */
+    public static final String TERMUX_SUPPORT_EMAIL_URL = TERMUX_GITHUB_ISSUES_REPO_URL;
 
-    /** Termux Reddit subreddit url */
-    public static final String TERMUX_REDDIT_SUBREDDIT_URL = "https://www.reddit.com/r/termux"; // Default: "https://www.reddit.com/r/termux"
+    /** Support link url */
+    public static final String TERMUX_SUPPORT_EMAIL_MAILTO_URL = TERMUX_GITHUB_ISSUES_REPO_URL;
 
 
-    /** Termux donate url */
-    public static final String TERMUX_DONATE_URL = TERMUX_SITE_URL + "/donate"; // Default: "https://termux.dev/donate"
+    /** Upstream attribution */
+    public static final String TERMUX_REDDIT_SUBREDDIT = "vroot-app";
+
+    /** Project url */
+    public static final String TERMUX_REDDIT_SUBREDDIT_URL = TERMUX_GITHUB_REPO_URL;
+
+
+    /** Project url */
+    public static final String TERMUX_DONATE_URL = TERMUX_GITHUB_REPO_URL;
 
 
 

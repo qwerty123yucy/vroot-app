@@ -21,6 +21,7 @@ import com.termux.R;
 import com.termux.app.fragments.settings.TermuxPreferencesFragment;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.theme.TermuxThemeUtils;
+import com.termux.shared.view.BackNavigationUtils;
 import com.termux.shared.view.ViewUtils;
 
 public class SettingsActivity extends AppCompatActivity implements
@@ -30,6 +31,7 @@ public class SettingsActivity extends AppCompatActivity implements
     private static final String STATE_CURRENT_TITLE = "state_current_title";
 
     private CharSequence mCurrentTitle = DEFAULT_TITLE;
+    private Object mBackCallbackToken;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -99,6 +101,15 @@ public class SettingsActivity extends AppCompatActivity implements
             actionBar.setDisplayHomeAsUpEnabled(true);
             actionBar.setDisplayShowHomeEnabled(true);
         }
+
+        updatePredictiveBackRegistration(getSupportFragmentManager().getBackStackEntryCount() > 0);
+    }
+
+    @Override
+    protected void onDestroy() {
+        BackNavigationUtils.unregister(this, mBackCallbackToken);
+        mBackCallbackToken = null;
+        super.onDestroy();
     }
 
     @Override
@@ -129,7 +140,28 @@ public class SettingsActivity extends AppCompatActivity implements
             .replace(R.id.settings, fragment)
             .addToBackStack(subTitle)
             .commit();
+        updatePredictiveBackRegistration(true);
         return true;
+    }
+
+    private void popSubFragmentOrFinish() {
+        FragmentManager fm = getSupportFragmentManager();
+        if (fm.getBackStackEntryCount() > 0) {
+            fm.popBackStackImmediate();
+            syncTitleWithBackStack(fm);
+            updatePredictiveBackRegistration(fm.getBackStackEntryCount() > 0);
+            return;
+        }
+        finish();
+    }
+
+    private void updatePredictiveBackRegistration(boolean hasSubFragment) {
+        if (hasSubFragment && mBackCallbackToken == null) {
+            mBackCallbackToken = BackNavigationUtils.register(this, this::popSubFragmentOrFinish);
+        } else if (!hasSubFragment && mBackCallbackToken != null) {
+            BackNavigationUtils.unregister(this, mBackCallbackToken);
+            mBackCallbackToken = null;
+        }
     }
 
     @Override
@@ -138,6 +170,7 @@ public class SettingsActivity extends AppCompatActivity implements
         if (fm.getBackStackEntryCount() > 0) {
             fm.popBackStackImmediate();
             syncTitleWithBackStack(fm);
+            updatePredictiveBackRegistration(fm.getBackStackEntryCount() > 0);
             return;
         }
         super.onBackPressed();
@@ -148,6 +181,7 @@ public class SettingsActivity extends AppCompatActivity implements
         FragmentManager fm = getSupportFragmentManager();
         if (fm.getBackStackEntryCount() > 0 && fm.popBackStackImmediate()) {
             syncTitleWithBackStack(fm);
+            updatePredictiveBackRegistration(fm.getBackStackEntryCount() > 0);
             return true;
         }
         finish();

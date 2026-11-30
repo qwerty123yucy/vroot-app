@@ -31,6 +31,7 @@ import com.termux.shared.markdown.MarkdownUtils;
 import com.termux.shared.interact.ShareUtils;
 import com.termux.shared.models.ReportInfo;
 import com.termux.shared.theme.TermuxThemeUtils;
+import com.termux.shared.view.BackNavigationUtils;
 import com.termux.shared.view.ViewUtils;
 
 import java.io.OutputStream;
@@ -73,6 +74,7 @@ public class ReportActivity extends AppCompatActivity {
     private String mReportInfoFilePath;
     private String mReportActivityMarkdownString;
     private Bundle mBundle;
+    private Object mBackCallbackToken;
 
     private static final String LOG_TAG = "ReportActivity";
 
@@ -120,6 +122,8 @@ public class ReportActivity extends AppCompatActivity {
             mBundle = intent.getExtras();
         else if (savedInstanceState != null)
             mBundle = savedInstanceState;
+
+        mBackCallbackToken = BackNavigationUtils.register(this, this::finishAndRemoveTask);
 
         updateUI();
 
@@ -214,6 +218,8 @@ public class ReportActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        BackNavigationUtils.unregister(this, mBackCallbackToken);
+        mBackCallbackToken = null;
         super.onDestroy();
         Logger.logVerbose(LOG_TAG, "onDestroy");
 

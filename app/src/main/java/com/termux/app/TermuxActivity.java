@@ -31,6 +31,7 @@ import android.view.MenuItem;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
@@ -63,6 +64,7 @@ import com.termux.app.terminal.TermuxTerminalViewClient;
 import com.termux.shared.terminal.io.extrakeys.ExtraKeysView;
 import com.termux.app.settings.properties.TermuxAppSharedProperties;
 import com.termux.shared.interact.TextInputDialogUtils;
+import com.termux.shared.view.BackNavigationUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.termux.TermuxUtils;
 import com.termux.shared.theme.TermuxThemeUtils;
@@ -227,6 +229,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     private Uri mPendingImportUri = null;
     private boolean mPendingRescueSession = false;
     private boolean mPendingNewSession = false;
+    private Object mBackCallbackToken = null;
 
     private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT = "terminal_toolbar_text_input";
 
@@ -280,9 +283,15 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
         View content = findViewById(android.R.id.content);
         content.setOnApplyWindowInsetsListener((v, insets) -> {
-            mNavBarHeight = insets.getSystemWindowInsetBottom();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                mNavBarHeight = insets.getInsets(WindowInsets.Type.systemBars()).bottom;
+            } else {
+                mNavBarHeight = insets.getSystemWindowInsetBottom();
+            }
             return insets;
         });
+
+        mBackCallbackToken = BackNavigationUtils.register(this, this::handleBackNavigation);
 
         if (mProperties.isUsingFullScreen()) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
@@ -462,6 +471,8 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
     @Override
     public void onDestroy() {
+        BackNavigationUtils.unregister(this, mBackCallbackToken);
+        mBackCallbackToken = null;
         super.onDestroy();
 
         Logger.logDebug(LOG_TAG, "onDestroy");
@@ -732,11 +743,13 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
             mTermuxActivityRootView.setBackgroundColor(bgColor);
         }
 
-        window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
-            | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
-        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-        window.setStatusBarColor(bgColor);
-        window.setNavigationBarColor(navBgColor);
+        if (Build.VERSION.SDK_INT < 35) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            window.setStatusBarColor(bgColor);
+            window.setNavigationBarColor(navBgColor);
+        }
 
         applySystemBarsAppearance(window, isLightBg, isLightNav);
         View decor = window.getDecorView();
@@ -1038,8 +1051,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
 
     @SuppressLint("RtlHardcoded")
-    @Override
-    public void onBackPressed() {
+    private void handleBackNavigation() {
         if (mTerminalView != null && mTerminalView.isSelectingText()) {
             mTerminalView.stopTextSelectionMode();
         } else if (getDrawer().isDrawerOpen(Gravity.LEFT)) {
@@ -1047,6 +1059,12 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
         } else {
             getDrawer().openDrawer(Gravity.LEFT);
         }
+    }
+
+    @SuppressLint("RtlHardcoded")
+    @Override
+    public void onBackPressed() {
+        handleBackNavigation();
     }
 
     public void finishActivityIfNotFinishing() {

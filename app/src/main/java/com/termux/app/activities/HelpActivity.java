@@ -120,7 +120,7 @@ public final class HelpActivity extends Activity {
             + ".muted{color:" + muted + ";font-size:13px;}"
             + "</style></head><body>"
             + "<h2>1. Runtime Overview</h2>"
-            + "<div class='card'><p><b>vroot</b> (<code>com.vroot.app</code>, <code>targetSdkVersion=35</code>) runs ARM64 Linux containers via <code>libvroot.so</code> (<code>apk_data_file</code>), user-space ELF loading, and <code>SECCOMP_RET_TRAP</code> syscall virtualization.</p></div>"
+            + "<div class='card'><p><b>vroot</b> (<code>com.vroot.app</code>, <code>targetSdkVersion=36</code>) runs ARM64 Linux containers via <code>libvroot.so</code> (<code>apk_data_file</code>), user-space ELF loading, and <code>SECCOMP_RET_TRAP</code> syscall virtualization.</p></div>"
             + "<h2>2. Packaging &amp; Importing Debian</h2>"
             + "<div class='card'><p>Supported formats: <code>.tar.zst</code>, <code>.tar.xz</code>, <code>.tar.gz</code>, <code>.tar</code>.</p>"
             + "<p><b>Option A (from Termux host):</b></p>"
@@ -139,6 +139,9 @@ public final class HelpActivity extends Activity {
             + "<ul><li><code>termux.properties</code> (extra-keys, keyboard behavior)</li>"
             + "<li><code>colors.properties</code> &amp; <code>font.ttf</code></li></ul>"
             + "<p class='muted'>Reload changes anytime via <code>am broadcast -p com.vroot.app -a com.termux.app.reload_style</code> or by restarting vroot.</p></div>"
+            + "<h2>5. Privacy &amp; Licenses</h2>"
+            + "<div class='card'><p><b>Zero Telemetry:</b> vroot collects no analytics, identifiers, or personal data. All files and container state remain locally inside the app sandbox.</p>"
+            + "<p class='muted'>vroot-app is licensed under GNU GPLv3 (derived from Termux); the vroot container runtime is licensed under MIT.</p></div>"
             + "</body></html>";
     }
 
