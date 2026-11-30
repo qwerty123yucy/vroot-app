@@ -194,22 +194,6 @@ public class ShareUtils {
     public static void saveTextToFile(final Context context, final String label, final String filePath, final String text, final boolean showToast, final int storagePermissionRequestCode) {
         if (context == null || filePath == null || filePath.isEmpty() || text == null) return;
 
-        // If path is under primary external storage directory, then check for missing permissions.
-        if ((FileUtils.isPathInDirPath(filePath, Environment.getExternalStorageDirectory().getAbsolutePath(), true) ||
-            FileUtils.isPathInDirPath(filePath, "/sdcard", true)) &&
-            !PermissionUtils.checkPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
-            Logger.logErrorAndShowToast(context, LOG_TAG, context.getString(R.string.msg_storage_permission_not_granted));
-
-            if (storagePermissionRequestCode >= 0) {
-                if (context instanceof AppCompatActivity)
-                    PermissionUtils.requestPermission(((AppCompatActivity) context), Manifest.permission.WRITE_EXTERNAL_STORAGE, storagePermissionRequestCode);
-                else if (context instanceof Activity)
-                    PermissionUtils.requestPermission(((Activity) context), Manifest.permission.WRITE_EXTERNAL_STORAGE, storagePermissionRequestCode);
-            }
-
-            return;
-        }
-
         Error error = FileUtils.writeStringToFile(label, filePath,
             Charset.defaultCharset(), text, false);
         if (error != null) {

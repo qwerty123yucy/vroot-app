@@ -255,8 +255,10 @@ public class ViewUtils {
                                                      final int navBarColor) {
         Window window = activity.getWindow();
         if (window != null) {
-            window.setStatusBarColor(statusBarColor);
-            window.setNavigationBarColor(navBarColor);
+            if (Build.VERSION.SDK_INT < 35) {
+                window.setStatusBarColor(statusBarColor);
+                window.setNavigationBarColor(navBarColor);
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 WindowInsetsController controller = window.getInsetsController();
                 if (controller != null) {

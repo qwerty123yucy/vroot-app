@@ -28,7 +28,10 @@ import com.termux.shared.interact.ShareUtils;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.R;
 import com.termux.shared.models.TextIOInfo;
+import com.termux.shared.theme.TermuxThemeUtils;
+import com.termux.shared.view.BackNavigationUtils;
 import com.termux.shared.view.KeyboardUtils;
+import com.termux.shared.view.ViewUtils;
 
 import org.jetbrains.annotations.NotNull;
 
@@ -55,15 +58,23 @@ public class TextIOActivity extends AppCompatActivity {
 
     private TextIOInfo mTextIOInfo;
     private Bundle mBundle;
+    private Object mBackCallbackToken;
 
     private static final String LOG_TAG = "TextIOActivity";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        String nightMode = TermuxThemeUtils.resolveNightModeFromContext(this);
+        boolean isDark = TermuxThemeUtils.shouldUseDarkTheme(this, nightMode);
+        setTheme(isDark ? R.style.Theme_AppCompat_NoActionBar : R.style.Theme_AppCompat_Light_NoActionBar);
+
         super.onCreate(savedInstanceState);
         Logger.logVerbose(LOG_TAG, "onCreate");
 
         setContentView(R.layout.activity_text_io);
+
+        int barColor = isDark ? 0xFF1F1F1F : 0xFF3A352E;
+        int pageBgColor = isDark ? 0xFF121212 : 0xFFFAF6EE;
 
         mTextIOLabel = findViewById(R.id.text_io_label);
         mTextIOLabelSeparator = findViewById(R.id.text_io_label_separator);
@@ -72,9 +83,23 @@ public class TextIOActivity extends AppCompatActivity {
         mTextIOTextLinearLayout = findViewById(R.id.text_io_text_linear_layout);
         mTextIOTextCharacterUsage = findViewById(R.id.text_io_text_character_usage);
 
+        View partialToolbar = findViewById(R.id.partial_toolbar);
+        if (partialToolbar != null) {
+            partialToolbar.setBackgroundColor(barColor);
+        }
         Toolbar toolbar = findViewById(R.id.toolbar);
         if (toolbar != null) {
+            toolbar.setBackgroundColor(barColor);
             setSupportActionBar(toolbar);
+        }
+        View rootView = partialToolbar != null && partialToolbar.getParent() instanceof View
+            ? (View) partialToolbar.getParent() : findViewById(android.R.id.content);
+        if (rootView != null) {
+            rootView.setBackgroundColor(pageBgColor);
+            View contentContainer = (rootView instanceof ViewGroup && ((ViewGroup) rootView).getChildCount() > 0)
+                ? ((ViewGroup) rootView).getChildAt(((ViewGroup) rootView).getChildCount() - 1) : null;
+            ViewUtils.applyStandardEdgeToEdgeInsets(
+                this, rootView, partialToolbar, contentContainer, 0, 0, isDark, barColor, pageBgColor);
         }
 
         mBundle = null;
@@ -84,7 +109,16 @@ public class TextIOActivity extends AppCompatActivity {
         else if (savedInstanceState != null)
             mBundle = savedInstanceState;
 
+        mBackCallbackToken = BackNavigationUtils.register(this, this::confirm);
+
         updateUI();
+    }
+
+    @Override
+    protected void onDestroy() {
+        BackNavigationUtils.unregister(this, mBackCallbackToken);
+        mBackCallbackToken = null;
+        super.onDestroy();
     }
 
     @Override

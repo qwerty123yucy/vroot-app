@@ -8,6 +8,7 @@ import android.app.Service;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.content.res.Resources;
 import android.net.Uri;
 import android.net.wifi.WifiManager;
@@ -215,17 +216,20 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
         return false;
     }
 
-    private static final int FOREGROUND_SERVICE_TYPE_SPECIAL_USE = 1 << 30;
-
     /** Make service run in foreground mode. */
     private void runStartForeground() {
         setupNotificationChannel();
         Notification notification = buildNotification();
         if (notification == null) return;
-        if (Build.VERSION.SDK_INT >= 34) {
-            startForeground(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, notification, FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
-        } else {
-            startForeground(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, notification);
+        try {
+            if (Build.VERSION.SDK_INT >= 34) {
+                startForeground(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            } else {
+                startForeground(TermuxConstants.TERMUX_APP_NOTIFICATION_ID, notification);
+            }
+        } catch (RuntimeException e) {
+            Logger.logStackTraceWithMessage(LOG_TAG, "Failed to enter foreground service state", e);
         }
     }
 
@@ -316,7 +320,7 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
 
 
     /** Process action to acquire Power and Wi-Fi WakeLocks. */
-    @SuppressLint({"WakelockTimeout", "BatteryLife"})
+    @SuppressLint("WakelockTimeout")
     private void actionAcquireWakeLock() {
         if (mWakeLock != null) {
             Logger.logDebug(LOG_TAG, "Ignoring acquiring WakeLocks since they are already held");
@@ -333,20 +337,6 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
         WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
         mWifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, TermuxConstants.TERMUX_APP_NAME.toLowerCase());
         mWifiLock.acquire();
-
-        String packageName = getPackageName();
-        if (!pm.isIgnoringBatteryOptimizations(packageName)) {
-            Intent whitelist = new Intent();
-            whitelist.setAction(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
-            whitelist.setData(Uri.parse("package:" + packageName));
-            whitelist.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-
-            try {
-                startActivity(whitelist);
-            } catch (ActivityNotFoundException e) {
-                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to call ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS", e);
-            }
-        }
 
         updateNotification();
 

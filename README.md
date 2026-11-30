@@ -1,19 +1,24 @@
 # vroot-app (`com.vroot.app`)
 
-面向 Android 14–16+（`targetSdkVersion=35`）的独立 `vroot` 终端与容器宿主应用。不携带 Termux Bionic 引导包、不声明 `sharedUserId`、不依赖 API 28 执行权限兼容模式，可与现有 `com.termux` 在同一台手机上并存运行。
+面向 Android 14–16+（`compileSdkVersion=36`，`targetSdkVersion=36`）的独立 `vroot` 终端与容器宿主应用。不携带 Termux Bionic 引导包、不声明 `sharedUserId`、不依赖 API 28 执行权限兼容模式，符合 Google Play 2026 新应用目标 API、16 KB 页对齐、Predictive Back 与权限合规基线，可与现有 `com.termux` 在同一台手机上并存运行。
+
+- **`main` 分支**：轻量版（仅内置约 1.3 MB 静态 `rescue` 救援环境，支持通过系统文件选择器流式导入任意 ARM64 Debian 根文件系统）。
+- **`seed-debian` 分支**：自带精简版 Debian 13 (`trixie`) ARM64 种子环境，首次启动自动解包进入开箱即用的 Debian 终端。
 
 ---
 
 ## 1. 设计与权限边界
 
 ### 1.1 不依赖 API 28 的执行路径
-- **`libvroot.so` 置于 `apk_data_file`**：构建时将静态 16 KB 对齐的 `/root/vroot/build/vroot` 剥离符号后打包为 `lib/arm64-v8a/libvroot.so`（`extractNativeLibs="true"`）。系统安装时将其提取到 `ApplicationInfo.nativeLibraryDir`（SELinux 标签 `apk_data_file`），在 `targetSdkVersion=35`（标准 `untrusted_app` 域）下具备合法的内核 `execve`（`execute_no_trans`）权限；容器内部后续所有 `execve` 交接均通过 `/proc/self/exe` 回到该二进制。
+- **`libvroot.so` 置于 `apk_data_file`**：构建时将静态 16 KB 对齐的 `/root/vroot/build/vroot` 剥离符号后打包为 `lib/arm64-v8a/libvroot.so`（`extractNativeLibs="true"`）。系统安装时将其提取到 `ApplicationInfo.nativeLibraryDir`（SELinux 标签 `apk_data_file`），在 `targetSdkVersion=36`（标准 `untrusted_app` 域）下具备合法的内核 `execve`（`execute_no_trans`）权限；容器内部后续所有 `execve` 交接均通过 `/proc/self/exe` 回到该二进制。
 - **客户机代码加载与远期回退**：Debian 根文件系统位于应用私有目录 `files/containers/debian/rootfs`（`app_data_file`）。当前 Android 系统允许对只读打开的 `app_data_file` 执行 `mmap(PROT_READ | PROT_EXEC, MAP_PRIVATE)`，客户机 ELF 与动态库保持纯文件映射（`Private_Dirty = 0`）；若未来系统收紧 `app_data_file:file execute`，`vroot` 启动探针会自动启用仅针对非匿名 `PROT_EXEC` `mmap` 的 BPF 谓词，通过匿名 `execmem` + `pread64` + AArch64 I-Cache 同步完成回退加载。
 
-### 1.2 宿主权限与接口收敛
-- **目标 API 与窗口适配**：`minSdkVersion=24`，`targetSdkVersion=35`。主界面 `TermuxActivityRootView` 及全部二级页面（`SettingsActivity`、`ReportActivity`、`HelpActivity`）均显式消费 API 30+ `WindowInsets.Type.systemBars() | displayCutout() | ime()`，适配 Android 15/16 强制全屏（Edge-to-Edge）状态栏与导航栏留白；前台服务声明 `FOREGROUND_SERVICE_SPECIAL_USE`；应用内广播统一加 `RECEIVER_NOT_EXPORTED` 与显式包名。
+### 1.2 Google Play 上架合规与 Android 16 (API 36) 适配
+- **目标 API、Edge-to-Edge 与 Predictive Back**：`minSdkVersion=24`，`compileSdkVersion=36`，`targetSdkVersion=36`。全部 5 个 Activity（`TermuxActivity`、`SettingsActivity`、`ReportActivity`、`HelpActivity`、`TextIOActivity`）均启用 `resizeableActivity="true"`、消费 API 30+ `WindowInsets.Type.systemBars() | displayCutout() | ime()`，并接入公开 API 33+ `OnBackInvokedDispatcher`（`android:enableOnBackInvokedCallback="true"`）以适配 Android 16 默认启用的预测性返回手势。
+- **受限权限清零与显式引导**：不申请 `WRITE_EXTERNAL_STORAGE`、`MANAGE_EXTERNAL_STORAGE`、`REQUEST_INSTALL_PACKAGES` 及受限权限 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`（电池优化改由设置页跳转系统 `ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS` 引导）；移除未适配的 `LEANBACK_LAUNCHER` 声明；前台服务声明 `FOREGROUND_SERVICE_SPECIAL_USE` 及明确的 `PROPERTY_SPECIAL_USE_FGS_SUBTYPE` 用途说明；可选悬浮窗在跳转 `ACTION_MANAGE_OVERLAY_PERMISSION` 前先弹出用途说明与确认框；内置离线 [隐私政策](PRIVACY.md) 与开源许可说明。
 - **零非 SDK 反射绕过**：移除原 `termux-shared` 中的 `org.lsposed.hiddenapibypass`（构建阶段同步从 DEX 剥离）及对 `android.os.SELinux`、`ApplicationInfo.seInfo`、`Process.pid` 的隐藏反射，SELinux 上下文直接读取标准 `/proc/self/attr/current`。
-- **零存储权限导入**：不申请 `WRITE_EXTERNAL_STORAGE`、`MANAGE_EXTERNAL_STORAGE` 或 `REQUEST_INSTALL_PACKAGES`。根文件系统归档通过系统文件选择器（`ACTION_OPEN_DOCUMENT`）经应用内匿名命名管道（FIFO）直接流式送入 `libvroot.so --strict-id0 -l` 解包，不产生双倍临时文件占用；同时保留 `DocumentsProvider`（`com.vroot.app.documents`）供系统「文件」应用直接访问容器与主目录。
+- **零存储权限导入**：根文件系统归档通过系统文件选择器（`ACTION_OPEN_DOCUMENT`）经应用内匿名命名管道（FIFO）直接流式送入 `libvroot.so --strict-id0 -l` 解包，不产生双倍临时文件占用；同时保留 `DocumentsProvider`（`com.vroot.app.documents`）供系统「文件」应用直接访问容器与主目录。
+- **16 KB 页对齐与 AAB 产物**：构建脚本同步生成经过 `zipalign -c -P 16` + `apksigner` 校验的 `build/vroot-app.apk` 与经过 `bundletool validate`（`PAGE_ALIGNMENT_16K`）校验的 Google Play 应用包 `build/vroot-app.aab`。
 
 ---
 
@@ -44,10 +49,12 @@
 ## 4. 构建与测试
 
 ```bash
-# 离线编译、剥离非 SDK 绕过类、16 KB 对齐并签名生成 build/vroot-app.apk（约 6.3 MiB）
+# 离线编译（API 36）、剥离非 SDK 绕过类、16 KB 对齐并签名生成：
+#   - build/vroot-app.apk（直装 APK，zipalign -P 16 + apksigner 校验）
+#   - build/vroot-app.aab（Google Play App Bundle，PAGE_ALIGNMENT_16K + bundletool validate 校验）
 python3 /root/vroot-app/scripts/build_apk.py
 
-# 运行全部 203 项本地离线单元测试
+# 运行本地离线单元测试
 python3 /root/vroot-app/scripts/run_tests.py
 
 # （可选，需开启 avf）在原生 ARM64 Linux 内核上验证 ANON_EXEC 回退与 FIFO .tar.zst 流式导入

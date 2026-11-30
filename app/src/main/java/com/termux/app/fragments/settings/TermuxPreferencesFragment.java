@@ -1,5 +1,6 @@
 package com.termux.app.fragments.settings;
 
+import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -36,6 +37,7 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
     private static final String LOG_TAG = "TermuxPreferencesFragment";
 
     private Preference mDebianStatusPreference;
+    private Preference mBatteryOptimizationPreference;
     private FloatingOverlaySwitchPreference mFloatingOverlayPreference;
     private boolean mPendingEnableAfterPermission = false;
     private boolean mHandledAutoRequestArg = false;
@@ -115,13 +117,25 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
             bgCategory.addPreference(mFloatingOverlayPreference);
             syncFloatingOverlaySwitchState(context);
 
+            mBatteryOptimizationPreference = new Preference(context);
+            mBatteryOptimizationPreference.setTitle("Battery Optimization");
+            mBatteryOptimizationPreference.setOnPreferenceClickListener(p -> {
+                Context ctx = getContext();
+                if (ctx != null) {
+                    openBatteryOptimizationSettings(ctx);
+                }
+                return true;
+            });
+            bgCategory.addPreference(mBatteryOptimizationPreference);
+            refreshBatteryOptimizationSummary(context);
+
             PreferenceCategory aboutCategory = new PreferenceCategory(context, null);
             aboutCategory.setTitle("About");
             aboutCategory.setOrder(100);
             screen.addPreference(aboutCategory);
 
             Preference aboutPref = new Preference(context);
-            String verName = "0.2.0";
+            String verName = "0.3.0";
             try {
                 PackageInfo pi = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
                 if (pi != null && pi.versionName != null) verName = pi.versionName;
@@ -133,7 +147,58 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
                 + " (targetSdk " + context.getApplicationInfo().targetSdkVersion + ")\nSELinux: "
                 + (selinux != null ? selinux : "unknown"));
             aboutCategory.addPreference(aboutPref);
+
+            Preference privacyPref = new Preference(context);
+            privacyPref.setTitle("Privacy & Open-Source Licenses");
+            privacyPref.setSummary("Offline-first, zero telemetry; GPLv3 (vroot-app) & MIT (vroot)");
+            privacyPref.setOnPreferenceClickListener(p -> {
+                Context ctx = getContext();
+                if (ctx != null) {
+                    showPrivacyAndLicensesDialog(ctx);
+                }
+                return true;
+            });
+            aboutCategory.addPreference(privacyPref);
         }
+    }
+
+    private void refreshBatteryOptimizationSummary(@NonNull Context context) {
+        if (mBatteryOptimizationPreference == null) return;
+        boolean unrestricted = PermissionUtils.checkIfBatteryOptimizationsDisabled(context);
+        mBatteryOptimizationPreference.setSummary(unrestricted
+            ? "Unrestricted (background terminal sessions protected from battery throttling)"
+            : "Optimized — tap to open Android Battery settings and set vroot to Unrestricted for long sessions");
+    }
+
+    private void openBatteryOptimizationSettings(@NonNull Context context) {
+        try {
+            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        } catch (ActivityNotFoundException e) {
+            try {
+                startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + context.getPackageName())));
+            } catch (ActivityNotFoundException ex) {
+                Logger.showToast(context, "Unable to open battery settings", true);
+            }
+        }
+    }
+
+    private void showPrivacyAndLicensesDialog(@NonNull Context context) {
+        new AlertDialog.Builder(context)
+            .setTitle("Privacy & Licenses")
+            .setMessage(
+                "Privacy:\n"
+                + "vroot runs entirely on your device. It does not collect analytics, crash telemetry, "
+                + "advertising IDs, or personal data. Network access occurs only when you run commands inside the terminal.\n\n"
+                + "Open-Source Licenses:\n"
+                + "• vroot-app (Android terminal host, derived from Termux): GNU GPLv3\n"
+                + "• vroot (AArch64 user-space container runtime): MIT License\n"
+                + "• Bundled rescue utilities: BusyBox (GPLv2), Zstandard (BSD-3-Clause)\n"
+                + "• Fonts: JetBrains Mono, Noto Sans Symbols 2, Nerd Fonts Symbols (SIL OFL 1.1)\n\n"
+                + "Source: https://github.com/qwerty123yucy/vroot-app"
+            )
+            .setPositiveButton(android.R.string.ok, null)
+            .show();
     }
 
     private void refreshDebianStatusSummary(@NonNull Context context) {
@@ -151,6 +216,7 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
         if (context == null) return;
 
         refreshDebianStatusSummary(context);
+        refreshBatteryOptimizationSummary(context);
 
         if (!mHandledAutoRequestArg) {
             Bundle args = getArguments();
@@ -205,20 +271,27 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
             TermuxFloatingOverlayManager.getInstance(context).syncPreferenceAndPermission(context);
             syncFloatingOverlaySwitchState(context);
         } else {
-            mPendingEnableAfterPermission = true;
             syncFloatingOverlaySwitchState(context);
-            Logger.showToast(context, "Allow 'Display over other apps' for vroot to enable floating icon", true);
-            Intent intent = new Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:" + context.getPackageName())
-            );
-            try {
-                startActivity(intent);
-            } catch (ActivityNotFoundException e) {
-                mPendingEnableAfterPermission = false;
-                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to open overlay permission settings", e);
-                Logger.showToast(context, "Unable to open overlay permission settings", true);
-            }
+            new AlertDialog.Builder(context)
+                .setTitle("Display Over Other Apps")
+                .setMessage("The optional floating vroot icon lets you switch back to active terminal sessions with one tap. "
+                    + "Granting 'Display over other apps' is completely optional and can be revoked anytime.")
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton("Open Settings", (d, w) -> {
+                    mPendingEnableAfterPermission = true;
+                    Intent intent = new Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:" + context.getPackageName())
+                    );
+                    try {
+                        startActivity(intent);
+                    } catch (ActivityNotFoundException e) {
+                        mPendingEnableAfterPermission = false;
+                        Logger.logStackTraceWithMessage(LOG_TAG, "Failed to open overlay permission settings", e);
+                        Logger.showToast(context, "Unable to open overlay permission settings", true);
+                    }
+                })
+                .show();
         }
     }
 

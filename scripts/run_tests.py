@@ -7,6 +7,7 @@ import shutil
 import subprocess
 
 TOOLS = "/opt/termux-build-tools"
+ANDROID_JAR = f"{TOOLS}/android-36.jar" if os.path.isfile(f"{TOOLS}/android-36.jar") else f"{TOOLS}/android.jar"
 REPO = "/root/vroot-app"
 CACHE = f"{REPO}/build/.tool-cache"
 WORK = "/tmp/vroot-app-unit-tests"
@@ -114,7 +115,7 @@ def main():
             f"{REPO}/app/src/test/java/com/termux/app/vroot/VRootContainerManagerTest.java",
         ]
 
-        cp = f"{TOOLS}/android.jar:{TOOLS}/annotation-1.3.0.jar:{CACHE}/drawerlayout-classes.jar:{CACHE}/filtered-base-classes.jar"
+        cp = f"{ANDROID_JAR}:{TOOLS}/annotation-1.3.0.jar:{CACHE}/drawerlayout-classes.jar:{CACHE}/filtered-base-classes.jar"
         subprocess.run(
             [
                 "java", "-jar", "/usr/share/java/eclipse-jdt-core-compiler-batch.jar",

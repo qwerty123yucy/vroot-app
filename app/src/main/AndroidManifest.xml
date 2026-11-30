@@ -1,19 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.vroot.app"
-    android:versionCode="104"
-    android:versionName="0.2.2"
+    android:versionCode="105"
+    android:versionName="0.3.0"
     android:installLocation="internalOnly">
 
     <uses-sdk
         android:minSdkVersion="24"
-        android:targetSdkVersion="35" />
+        android:targetSdkVersion="36" />
 
     <uses-feature
         android:name="android.hardware.touchscreen"
-        android:required="false" />
-    <uses-feature
-        android:name="android.software.leanback"
         android:required="false" />
 
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -23,13 +20,12 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <application
         android:name="com.termux.app.TermuxApplication"
         android:allowBackup="false"
-        android:banner="@drawable/banner"
+        android:enableOnBackInvokedCallback="true"
         android:extractNativeLibs="true"
         android:icon="@mipmap/ic_launcher"
         android:label="vroot"
@@ -48,10 +44,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
-            </intent-filter>
         </activity>
 
         <activity
@@ -66,12 +58,14 @@
             android:name="com.termux.app.activities.SettingsActivity"
             android:exported="false"
             android:label="vroot Settings"
+            android:resizeableActivity="true"
             android:theme="@style/Theme.AppCompat.Light.DarkActionBar" />
 
         <activity
             android:name="com.termux.shared.activities.ReportActivity"
             android:documentLaunchMode="intoExisting"
             android:exported="false"
+            android:resizeableActivity="true"
             android:theme="@style/Theme.AppCompat.TermuxReportActivity" />
 
         <provider
@@ -92,10 +86,10 @@
         <service
             android:name="com.termux.app.TermuxService"
             android:exported="false"
-            android:foregroundServiceType="0x40000000">
+            android:foregroundServiceType="specialUse">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="terminal_container_runtime" />
+                android:value="User-initiated interactive Linux terminal sessions and local container processes running while switching apps" />
         </service>
 
         <meta-data
