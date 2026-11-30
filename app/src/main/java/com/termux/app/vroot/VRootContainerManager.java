@@ -15,18 +15,22 @@ import com.termux.shared.logger.Logger;
 import com.termux.shared.models.ExecutionCommand;
 import com.termux.shared.termux.TermuxConstants;
 import com.termux.shared.theme.TermuxThemeUtils;
+import com.termux.terminal.TerminalSession;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.TimeZone;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -55,10 +59,69 @@ public final class VRootContainerManager {
     private static final String RESCUE_STAMP_ASSET_NAME = "rescue-rootfs.sha256";
     public static final String SEED_DEBIAN_ASSET_NAME = "debian-seed-arm64.tar.zst";
     public static final String SEED_DEBIAN_STAMP_ASSET_NAME = "debian-seed-arm64.sha256";
+    private static final String VROOT_CTL_LOCK_NAME = ".vroot-ctl.lock";
     private static final AtomicInteger IMPORT_SEQ = new AtomicInteger(1);
-    private static final Object SEED_INSTALL_LOCK = new Object();
+    private static final AtomicBoolean CONTAINER_MUTATION_ACTIVE = new AtomicBoolean(false);
+    @Nullable
+    private static volatile WeakReference<TerminalSession> sActiveImportSession;
 
     private VRootContainerManager() {
+    }
+
+    private static boolean isImportSessionStillRunning() {
+        WeakReference<TerminalSession> ref = sActiveImportSession;
+        if (ref == null) {
+            return false;
+        }
+        TerminalSession session = ref.get();
+        if (session == null || !session.isRunning()) {
+            sActiveImportSession = null;
+            return false;
+        }
+        return true;
+    }
+
+    /** Returns {@code true} if a container import or reset is currently running in this process. */
+    public static boolean isContainerMutationRunning() {
+        return CONTAINER_MUTATION_ACTIVE.get() || isImportSessionStillRunning();
+    }
+
+    /** Claims exclusive in-process ownership for a background container install/reset operation. */
+    public static boolean tryBeginBackgroundContainerMutation() {
+        if (isImportSessionStillRunning()) {
+            return false;
+        }
+        return CONTAINER_MUTATION_ACTIVE.compareAndSet(false, true);
+    }
+
+    /** Releases exclusive in-process ownership previously acquired via {@link #tryBeginBackgroundContainerMutation()}. */
+    public static void endBackgroundContainerMutation() {
+        CONTAINER_MUTATION_ACTIVE.set(false);
+    }
+
+    /** Tracks the active interactive SAF import session so concurrent imports/resets are blocked. */
+    public static void registerActiveImportSession(@Nullable TerminalSession session) {
+        sActiveImportSession = (session != null) ? new WeakReference<>(session) : null;
+    }
+
+    /** Returns {@code true} if {@code cmd} launches a session against {@code debianRootfsPath}. */
+    public static boolean isDebianSessionCommand(@Nullable ExecutionCommand cmd,
+                                                 @NonNull String debianRootfsPath) {
+        if (cmd == null || cmd.arguments == null) {
+            return false;
+        }
+        String[] args = cmd.arguments;
+        for (int i = 0; i + 1 < args.length; i++) {
+            if ("-r".equals(args[i]) && debianRootfsPath.equals(args[i + 1])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    @NonNull
+    public static String allocateStagingDirName() {
+        return ".staging-import-" + IMPORT_SEQ.getAndIncrement() + "-" + System.currentTimeMillis();
     }
 
     @NonNull
@@ -101,8 +164,7 @@ public final class VRootContainerManager {
         return tmp;
     }
 
-    public static boolean isDebianInstalled(@NonNull Context context) {
-        File rootfs = getDebianRootfsDir(context);
+    public static boolean isDebianRootfsValid(@NonNull File rootfs) {
         if (!new File(rootfs, "usr").isDirectory() || !new File(rootfs, "etc").isDirectory()) {
             return false;
         }
@@ -110,6 +172,103 @@ public final class VRootContainerManager {
             || new File(rootfs, "usr/bin/bash").exists()
             || new File(rootfs, "bin/sh").exists()
             || new File(rootfs, "usr/bin/sh").exists();
+    }
+
+    private static boolean isExternalContainerLockAlive(@NonNull File lockDir) {
+        if (!lockDir.isDirectory()) {
+            return false;
+        }
+        File pidFile = new File(lockDir, "pid");
+        if (!pidFile.isFile()) {
+            // Lock directory was just created or crashed before writing PID: treat as active if very fresh
+            return (System.currentTimeMillis() - lockDir.lastModified()) < 5000L;
+        }
+        try (FileInputStream in = new FileInputStream(pidFile)) {
+            byte[] buf = new byte[32];
+            int n = in.read(buf);
+            if (n <= 0) return false;
+            int pid = Integer.parseInt(new String(buf, 0, n, StandardCharsets.UTF_8).trim());
+            if (pid <= 0) return false;
+            try {
+                Os.kill(pid, 0);
+                return true;
+            } catch (android.system.ErrnoException e) {
+                return e.errno != android.system.OsConstants.ESRCH;
+            } catch (RuntimeException stubEx) {
+                return new File("/proc/" + pid).exists();
+            }
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /**
+     * Completes or rolls back a Debian container swap interrupted by crash/power loss between
+     * {@code mv debian debian.old} and {@code mv debian.new debian}, and cleans stale leftovers
+     * once a valid {@code debian/rootfs} is in place.
+     */
+    public static synchronized void recoverInterruptedDebianSwap(@NonNull File containersBaseDir) {
+        if (!containersBaseDir.isDirectory() || isContainerMutationRunning()) {
+            return;
+        }
+        File lockDir = new File(containersBaseDir, VROOT_CTL_LOCK_NAME);
+        if (lockDir.exists()) {
+            if (isExternalContainerLockAlive(lockDir)) {
+                return;
+            }
+            deleteRecursively(lockDir);
+        }
+
+        File debianDir = new File(containersBaseDir, "debian");
+        File debianRootfs = new File(debianDir, "rootfs");
+        File debianNew = new File(containersBaseDir, "debian.new");
+        File debianOld = new File(containersBaseDir, "debian.old");
+
+        if (!isDebianRootfsValid(debianRootfs)) {
+            File readyMarker = new File(debianNew, ".ready");
+            if (readyMarker.isFile() && isDebianRootfsValid(new File(debianNew, "rootfs"))) {
+                if (debianDir.exists()) {
+                    deleteRecursively(debianDir);
+                }
+                if (debianNew.renameTo(debianDir)) {
+                    //noinspection ResultOfMethodCallIgnored
+                    new File(debianDir, ".ready").delete();
+                }
+            } else if (isDebianRootfsValid(new File(debianOld, "rootfs"))) {
+                if (debianDir.exists()) {
+                    deleteRecursively(debianDir);
+                }
+                //noinspection ResultOfMethodCallIgnored
+                debianOld.renameTo(debianDir);
+            }
+        }
+
+        if (isDebianRootfsValid(debianRootfs)) {
+            if (debianOld.exists()) deleteRecursively(debianOld);
+            if (debianNew.exists()) deleteRecursively(debianNew);
+        } else if (debianNew.exists() && !new File(debianNew, ".ready").isFile()) {
+            deleteRecursively(debianNew);
+        }
+
+        File[] children = containersBaseDir.listFiles();
+        if (children != null) {
+            for (File child : children) {
+                if (child.getName().startsWith(".staging-import")) {
+                    deleteRecursively(child);
+                }
+            }
+        }
+    }
+
+    public static boolean isDebianInstalled(@NonNull Context context) {
+        File base = getContainersBaseDir(context);
+        File rootfs = getDebianRootfsDir(context);
+        if (!isDebianRootfsValid(rootfs)
+            || new File(base, "debian.new").exists()
+            || new File(base, "debian.old").exists()) {
+            recoverInterruptedDebianSwap(base);
+        }
+        return isDebianRootfsValid(rootfs);
     }
 
     public static boolean hasBundledSeedDebian(@NonNull Context context) {
@@ -154,8 +313,15 @@ public final class VRootContainerManager {
     public static void installBundledSeedDebian(@NonNull Context context,
                                                 boolean forceOverwrite,
                                                 @Nullable ProgressListener listener) throws Exception {
+        if (isContainerMutationRunning()) {
+            throw new IllegalStateException("Another container import or reset is already in progress.");
+        }
         ensureInitialized(context);
-        synchronized (SEED_INSTALL_LOCK) {
+        if (!tryBeginBackgroundContainerMutation()) {
+            throw new IllegalStateException("Another container import or reset is already in progress.");
+        }
+        File stageDir = null;
+        try {
             if (!forceOverwrite && isDebianInstalled(context)) {
                 return;
             }
@@ -168,13 +334,15 @@ public final class VRootContainerManager {
             File rescueRootfs = getRescueRootfsDir(context);
             ensureContainerAuxDirs(rescueDir);
 
-            File stageL2s = new File(getContainersBaseDir(context), ".staging-import/.l2s");
+            String stageName = allocateStagingDirName();
+            stageDir = new File(getContainersBaseDir(context), stageName);
+            File stageL2s = new File(stageDir, ".l2s");
             if (!stageL2s.isDirectory()) {
                 //noinspection ResultOfMethodCallIgnored
                 stageL2s.mkdirs();
             }
 
-            List<String> cmd = new ArrayList<>(34);
+            List<String> cmd = new ArrayList<>(38);
             cmd.add(getVrootBinaryPath(context));
             cmd.add("--kill-on-exit");
             cmd.add("--strict-id0");
@@ -208,6 +376,8 @@ public final class VRootContainerManager {
             cmd.add("TZ=" + resolveHostTimezone());
             cmd.add("-E");
             cmd.add("PROOT_L2S_DIR=" + stageL2s.getAbsolutePath());
+            cmd.add("-E");
+            cmd.add("VROOT_STAGE_NAME=" + stageName);
             cmd.add("--");
             cmd.add("/bin/vroot-ctl");
             cmd.add("import-stream");
@@ -295,9 +465,13 @@ public final class VRootContainerManager {
                 listener.onProgress(totalBytes > 0 ? totalBytes : written, totalBytes);
             }
             Logger.logInfo(LOG_TAG, "Installed bundled seed Debian rootfs (" + written + " bytes streamed)");
+        } finally {
+            if (stageDir != null && stageDir.exists()) {
+                deleteRecursively(stageDir);
+            }
+            endBackgroundContainerMutation();
         }
     }
-
     @NonNull
     private static String readExpectedRescueStamp(@NonNull Context context) {
         try (InputStream in = context.getAssets().open(RESCUE_STAMP_ASSET_NAME)) {
@@ -312,23 +486,26 @@ public final class VRootContainerManager {
         return "vroot-rescue-fallback";
     }
 
-    public static boolean isRescueInstalled(@NonNull Context context) {
-        File rescueDir = getRescueContainerDir(context);
-        File rootfs = getRescueRootfsDir(context);
+    /** API-24-safe stamp check using {@link FileInputStream} (no API 26 {@code java.nio.file} dependency). */
+    public static boolean isRescueStampMatching(@NonNull File rescueDir, @NonNull String expectedStamp) {
+        File rootfs = new File(rescueDir, "rootfs");
         File stamp = new File(rescueDir, ".version");
         if (!stamp.isFile() || !new File(rootfs, "bin/busybox").canExecute()) {
             return false;
         }
-        String expected = readExpectedRescueStamp(context);
-        try (InputStream in = java.nio.file.Files.newInputStream(stamp.toPath())) {
+        try (InputStream in = new FileInputStream(stamp)) {
             byte[] buf = new byte[128];
             int n = in.read(buf);
             if (n <= 0) return false;
             String ver = new String(buf, 0, n, StandardCharsets.UTF_8).trim();
-            return expected.equals(ver);
+            return expectedStamp.equals(ver);
         } catch (Exception e) {
             return false;
         }
+    }
+
+    public static boolean isRescueInstalled(@NonNull Context context) {
+        return isRescueStampMatching(getRescueContainerDir(context), readExpectedRescueStamp(context));
     }
 
     /**
@@ -344,6 +521,7 @@ public final class VRootContainerManager {
         //noinspection ResultOfMethodCallIgnored
         TermuxConstants.TERMUX_CONFIG_HOME_DIR.mkdirs();
         getHostTmpDir(context);
+        recoverInterruptedDebianSwap(getContainersBaseDir(context));
 
         if (isRescueInstalled(context)) {
             ensureContainerAuxDirs(getRescueContainerDir(context));
@@ -562,11 +740,15 @@ public final class VRootContainerManager {
     public static ExecutionCommand startSafImportCommand(@NonNull Context context,
                                                          int executionId,
                                                          @NonNull Uri archiveUri) throws Exception {
+        if (isContainerMutationRunning()) {
+            throw new IllegalStateException("Another container import or reset is already in progress.");
+        }
         ensureInitialized(context);
 
         String displayName = queryDisplayName(context.getContentResolver(), archiveUri);
         final String safeName = sanitizeArchiveDisplayName(displayName);
         final String fifoName = "import-" + IMPORT_SEQ.getAndIncrement() + ".fifo";
+        final String stageName = allocateStagingDirName();
         final File hostFifo = new File(getHostTmpDir(context), fifoName);
         if (hostFifo.exists()) {
             //noinspection ResultOfMethodCallIgnored
@@ -601,13 +783,13 @@ public final class VRootContainerManager {
         File rescueRootfs = getRescueRootfsDir(context);
         ensureContainerAuxDirs(rescueDir);
 
-        File stageL2s = new File(getContainersBaseDir(context), ".staging-import/.l2s");
+        File stageL2s = new File(getContainersBaseDir(context), stageName + "/.l2s");
         if (!stageL2s.isDirectory()) {
             //noinspection ResultOfMethodCallIgnored
             stageL2s.mkdirs();
         }
 
-        List<String> args = new ArrayList<>(36);
+        List<String> args = new ArrayList<>(38);
         args.add("--kill-on-exit");
         args.add("--strict-id0");
         args.add("-l");
@@ -640,6 +822,8 @@ public final class VRootContainerManager {
         args.add("TZ=" + resolveHostTimezone());
         args.add("-E");
         args.add("PROOT_L2S_DIR=" + stageL2s.getAbsolutePath());
+        args.add("-E");
+        args.add("VROOT_STAGE_NAME=" + stageName);
         args.add("--");
         args.add("/bin/sh");
         args.add("-c");
@@ -753,23 +937,33 @@ public final class VRootContainerManager {
     }
 
     public static void deleteRecursively(@NonNull File target) {
+        boolean isSymlink = false;
         try {
             // Check lstat first so symlinks are unlinked directly without descending into targets
-            if (Os.lstat(target.getAbsolutePath()) == null) return;
+            android.system.StructStat st = Os.lstat(target.getAbsolutePath());
+            if (st == null) return;
+            isSymlink = android.system.OsConstants.S_ISLNK(st.st_mode);
+        } catch (RuntimeException stubOrError) {
+            // Offline JVM unit-test fallback where android.jar Os.lstat throws Stub!
+            if (!target.exists()) return;
+            try {
+                File parent = target.getParentFile();
+                File canonParent = (parent != null) ? parent.getCanonicalFile() : null;
+                File expectedCanon = (canonParent != null) ? new File(canonParent, target.getName()) : target;
+                isSymlink = !expectedCanon.getCanonicalFile().equals(expectedCanon.getAbsoluteFile());
+            } catch (IOException ignored) {
+                isSymlink = false;
+            }
         } catch (Exception e) {
             return;
         }
-        try {
-            if (!android.system.OsConstants.S_ISLNK(Os.lstat(target.getAbsolutePath()).st_mode)
-                && target.isDirectory()) {
-                File[] children = target.listFiles();
-                if (children != null) {
-                    for (File child : children) {
-                        deleteRecursively(child);
-                    }
+        if (!isSymlink && target.isDirectory()) {
+            File[] children = target.listFiles();
+            if (children != null) {
+                for (File child : children) {
+                    deleteRecursively(child);
                 }
             }
-        } catch (Exception ignored) {
         }
         //noinspection ResultOfMethodCallIgnored
         target.delete();
