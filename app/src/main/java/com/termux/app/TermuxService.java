@@ -799,10 +799,12 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
         builder.setOngoing(true);
 
 
+        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
+
         // Set Exit button action
         Intent exitIntent = new Intent(this, TermuxService.class).setAction(TERMUX_SERVICE.ACTION_STOP_SERVICE);
         builder.addAction(android.R.drawable.ic_delete, res.getString(R.string.notification_action_exit),
-            PendingIntent.getService(this, 0, exitIntent, PendingIntent.FLAG_IMMUTABLE));
+            PendingIntent.getService(this, 1, exitIntent, piFlags));
 
 
         // Set Wakelock button actions
@@ -811,20 +813,19 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
         String actionTitle = res.getString(wakeLockHeld ? R.string.notification_action_wake_unlock : R.string.notification_action_wake_lock);
         int actionIcon = wakeLockHeld ? android.R.drawable.ic_lock_idle_lock : android.R.drawable.ic_lock_lock;
         builder.addAction(actionIcon, actionTitle,
-            PendingIntent.getService(this, 0, toggleWakeLockIntent, PendingIntent.FLAG_IMMUTABLE));
+            PendingIntent.getService(this, 2, toggleWakeLockIntent, piFlags));
 
         // Set independent Floating Icon toggle action (decoupled from Wakelock)
         String floatTitle = floatingActive ? "Hide float" : "Show float";
         int floatIcon = android.R.drawable.ic_menu_view;
         PendingIntent floatPendingIntent;
-        int piFlags = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         if (floatingActive || hasOverlayPermission) {
             Intent toggleFloatIntent = new Intent(this, TermuxService.class)
                 .setAction(TERMUX_SERVICE.ACTION_TOGGLE_FLOATING_OVERLAY);
-            floatPendingIntent = PendingIntent.getService(this, 1, toggleFloatIntent, piFlags);
+            floatPendingIntent = PendingIntent.getService(this, 3, toggleFloatIntent, piFlags);
         } else {
             Intent grantFloatIntent = SettingsActivity.newFloatingOverlayRequestIntent(this);
-            floatPendingIntent = PendingIntent.getActivity(this, 1, grantFloatIntent, piFlags);
+            floatPendingIntent = PendingIntent.getActivity(this, 3, grantFloatIntent, piFlags);
         }
         builder.addAction(floatIcon, floatTitle, floatPendingIntent);
 
