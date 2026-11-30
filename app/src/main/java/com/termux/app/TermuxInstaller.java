@@ -9,23 +9,31 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 
+import androidx.annotation.Nullable;
+
 import com.termux.R;
 import com.termux.app.vroot.VRootContainerManager;
 import com.termux.shared.logger.Logger;
 import com.termux.shared.view.ViewUtils;
 
+import java.util.concurrent.atomic.AtomicBoolean;
+
 /**
- * Standalone initializer for {@code vroot}:
+ * Standalone initializer and seed-rootfs provisioner for {@code vroot}:
  * <ul>
  *   <li>Unpacks the 1.3 MB built-in rescue rootfs via pure Java I/O (~0.1 s).</li>
  *   <li>When bundled with a seed Debian archive ({@code assets/debian-seed-arm64.tar.zst}) and no
- *       Debian rootfs exists yet, streams it directly into {@code libvroot.so --strict-id0 -l}
- *       with a live progress dialog and lands directly in Debian.</li>
+ *       Debian rootfs exists yet (or when an explicit offline reset is requested), streams it
+ *       directly into {@code libvroot.so --strict-id0 -l} with a live progress dialog attached to
+ *       {@link TermuxActivity} (rotation/foldable safe, dismissed cleanly in {@code onDestroy}).</li>
  * </ul>
  */
 final class TermuxInstaller {
 
     private static final String LOG_TAG = "VRootInstaller";
+    private static final AtomicBoolean sRunning = new AtomicBoolean(false);
+    @Nullable
+    private static AlertDialog sActiveDialog;
 
     static void setupBootstrapIfNeeded(final Activity activity, final Runnable whenDone) {
         final boolean needRescue = !VRootContainerManager.isRescueInstalled(activity);
@@ -36,11 +44,28 @@ final class TermuxInstaller {
             return;
         }
 
-        final AlertDialog progressDialog;
+        runProvisioning(activity, needSeedDebian, false, "Setting up vroot", whenDone, true);
+    }
+
+    static void resetToSeedDebian(final Activity activity, final Runnable onSuccess) {
+        runProvisioning(activity, true, true, "Resetting Seed Debian", onSuccess, false);
+    }
+
+    private static void runProvisioning(final Activity activity,
+                                        final boolean installSeedDebian,
+                                        final boolean forceOverwrite,
+                                        final String dialogTitle,
+                                        final Runnable whenDone,
+                                        final boolean fatalOnAbort) {
+        if (!sRunning.compareAndSet(false, true)) {
+            return;
+        }
+
         final ProgressBar progressBar;
         final TextView statusText;
 
-        if (needSeedDebian) {
+        dismissActiveDialog();
+        if (installSeedDebian) {
             int pad = ViewUtils.dpToPx(activity, 20);
             LinearLayout box = new LinearLayout(activity);
             box.setOrientation(LinearLayout.VERTICAL);
@@ -60,19 +85,17 @@ final class TermuxInstaller {
             barLp.gravity = Gravity.CENTER_HORIZONTAL;
             box.addView(progressBar, barLp);
 
-            AlertDialog dlg = null;
             try {
-                dlg = new AlertDialog.Builder(activity)
-                    .setTitle("Setting up vroot")
+                AlertDialog dlg = new AlertDialog.Builder(activity)
+                    .setTitle(dialogTitle)
                     .setView(box)
                     .setCancelable(false)
                     .create();
                 dlg.show();
+                sActiveDialog = dlg;
             } catch (WindowManager.BadTokenException ignored) {
             }
-            progressDialog = dlg;
         } else {
-            progressDialog = null;
             progressBar = null;
             statusText = null;
         }
@@ -80,8 +103,8 @@ final class TermuxInstaller {
         new Thread(() -> {
             try {
                 VRootContainerManager.ensureInitialized(activity);
-                if (needSeedDebian) {
-                    VRootContainerManager.installBundledSeedDebian(activity, false, (done, total) -> {
+                if (installSeedDebian) {
+                    VRootContainerManager.installBundledSeedDebian(activity, forceOverwrite, (done, total) -> {
                         if (progressBar == null || statusText == null) return;
                         activity.runOnUiThread(() -> {
                             if (activity.isFinishing() || activity.isDestroyed()) return;
@@ -95,36 +118,40 @@ final class TermuxInstaller {
                         });
                     });
                 }
+                sRunning.set(false);
                 activity.runOnUiThread(() -> {
-                    dismissQuietly(progressDialog);
+                    dismissActiveDialog();
                     if (!activity.isFinishing() && !activity.isDestroyed()) {
                         whenDone.run();
                     }
                 });
             } catch (final Exception e) {
-                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to initialize vroot environment", e);
+                sRunning.set(false);
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to provision vroot environment", e);
                 activity.runOnUiThread(() -> {
-                    dismissQuietly(progressDialog);
+                    dismissActiveDialog();
                     if (activity.isFinishing() || activity.isDestroyed()) return;
                     try {
                         AlertDialog.Builder b = new AlertDialog.Builder(activity)
                             .setTitle("vroot Initialization Error")
                             .setMessage(String.valueOf(e.getMessage()))
-                            .setNegativeButton(R.string.bootstrap_error_abort, (d, w) -> {
+                            .setNegativeButton(fatalOnAbort ? R.string.bootstrap_error_abort : android.R.string.cancel, (d, w) -> {
                                 d.dismiss();
-                                activity.finish();
+                                if (fatalOnAbort) {
+                                    activity.finish();
+                                }
                             })
                             .setPositiveButton(R.string.bootstrap_error_try_again, (d, w) -> {
                                 d.dismiss();
-                                setupBootstrapIfNeeded(activity, whenDone);
+                                runProvisioning(activity, installSeedDebian, forceOverwrite, dialogTitle, whenDone, fatalOnAbort);
                             });
-                        if (VRootContainerManager.isRescueInstalled(activity)) {
+                        if (fatalOnAbort && VRootContainerManager.isRescueInstalled(activity)) {
                             b.setNeutralButton("Open Rescue Shell", (d, w) -> {
                                 d.dismiss();
                                 whenDone.run();
                             });
                         }
-                        b.show();
+                        sActiveDialog = b.show();
                     } catch (WindowManager.BadTokenException ignored) {
                     }
                 });
@@ -132,11 +159,14 @@ final class TermuxInstaller {
         }, "vroot-init").start();
     }
 
-    private static void dismissQuietly(AlertDialog dialog) {
-        if (dialog == null) return;
-        try {
-            if (dialog.isShowing()) dialog.dismiss();
-        } catch (Exception ignored) {
+    static void dismissActiveDialog() {
+        AlertDialog dlg = sActiveDialog;
+        sActiveDialog = null;
+        if (dlg != null) {
+            try {
+                if (dlg.isShowing()) dlg.dismiss();
+            } catch (Exception ignored) {
+            }
         }
     }
 
