@@ -15,9 +15,8 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 
 /**
- * Clean vector drawable rendering vroot's launcher icon ({@code >_} on a smoked-glass squircle)
- * aligned with Android SystemUI dark floating-overlay constants (~70% {@code 0xB3} body, 15%
- * {@code 0x26} hairline rim, ~90% glyph) and synchronized breathing cross-fade
+ * Clean, borderless vector drawable rendering vroot's launcher icon ({@code >_} on a rounded
+ * squircle) with 50% idle body translucency ({@code 0x80}) and synchronized breathing cross-fade
  * ({@code >_} &harr; {@code >1}..{@code >N}) when background sessions emit output.
  */
 public final class TermuxAppIconDrawable extends Drawable {
@@ -26,32 +25,27 @@ public final class TermuxAppIconDrawable extends Drawable {
     private static final int CHEVRON_RGB = 0x005EEAD4;
     private static final int GLYPH_RGB = 0x00FFFFFF;
 
-    // Aligned with AOSP SystemUI dark floating overlay (#B3000000 70% body + #26FFFFFF 15% stroke)
-    private static final int IDLE_BODY_ALPHA = 0xB3;
-    private static final int PEAK_BODY_ALPHA = 0xEC;
-    private static final int TOUCH_BODY_ALPHA = 0xF5;
+    // 50% idle body opacity (0x80) vs crisp pulse/drag peak (~90-95%)
+    private static final int IDLE_BODY_ALPHA = 0x80;
+    private static final int PEAK_BODY_ALPHA = 0xE6;
+    private static final int TOUCH_BODY_ALPHA = 0xF2;
 
-    private static final int IDLE_GLYPH_ALPHA = 0xE6;
+    private static final int IDLE_GLYPH_ALPHA = 0xD8;
     private static final int PEAK_GLYPH_ALPHA = 0xFF;
 
-    private static final int IDLE_SHADOW_ALPHA = 0x22;
-    private static final int PEAK_SHADOW_ALPHA = 0x38;
-
-    private static final int IDLE_BORDER_ALPHA = 0x26;
-    private static final int PEAK_BORDER_ALPHA = 0x3D;
+    private static final int IDLE_SHADOW_ALPHA = 0x18;
+    private static final int PEAK_SHADOW_ALPHA = 0x34;
 
     private static volatile Typeface sDigitTypeface;
 
     private final Paint mShadowPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mBodyPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final Paint mBorderPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mChevronPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mUnderscorePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint mDigitPaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.SUBPIXEL_TEXT_FLAG);
 
     private final RectF mShadowRect = new RectF();
     private final RectF mBodyRect = new RectF();
-    private final RectF mBorderRect = new RectF();
     private final RectF mUnderscoreRect = new RectF();
     private final Path mChevronPath = new Path();
 
@@ -61,7 +55,6 @@ public final class TermuxAppIconDrawable extends Drawable {
     private float mPulseWave = 0f;
     private int mMasterAlpha = 255;
 
-    private float mBorderCornerRadius = 0f;
     private float mDigitCenterX = 0f;
     private float mDigitBaselineOne = 0f;
     private float mDigitBaselineTwo = 0f;
@@ -78,8 +71,6 @@ public final class TermuxAppIconDrawable extends Drawable {
         mDensity = density > 0f ? density : 1f;
         mShadowPaint.setStyle(Paint.Style.FILL);
         mBodyPaint.setStyle(Paint.Style.FILL);
-        mBorderPaint.setStyle(Paint.Style.STROKE);
-        mBorderPaint.setStrokeWidth(Math.max(1f, 0.8f * mDensity));
         mChevronPaint.setStyle(Paint.Style.FILL);
         mUnderscorePaint.setStyle(Paint.Style.FILL);
         mDigitPaint.setStyle(Paint.Style.FILL);
@@ -128,7 +119,6 @@ public final class TermuxAppIconDrawable extends Drawable {
         int targetBodyPeak = mTouching ? TOUCH_BODY_ALPHA : PEAK_BODY_ALPHA;
 
         int bodyA = scaleAlpha(lerpInt(IDLE_BODY_ALPHA, targetBodyPeak, emphasis));
-        int borderA = scaleAlpha(lerpInt(IDLE_BORDER_ALPHA, PEAK_BORDER_ALPHA, emphasis));
         int chevronA = scaleAlpha(lerpInt(IDLE_GLYPH_ALPHA, PEAK_GLYPH_ALPHA, emphasis));
         int shadowA = scaleAlpha(lerpInt(IDLE_SHADOW_ALPHA, PEAK_SHADOW_ALPHA, emphasis));
 
@@ -151,7 +141,6 @@ public final class TermuxAppIconDrawable extends Drawable {
 
         mShadowPaint.setColor(shadowA << 24);
         mBodyPaint.setColor((bodyA << 24) | BODY_RGB);
-        mBorderPaint.setColor((borderA << 24) | GLYPH_RGB);
         mChevronPaint.setColor((chevronA << 24) | CHEVRON_RGB);
         mUnderscorePaint.setColor((underscoreA << 24) | GLYPH_RGB);
         mDigitPaint.setColor((digitA << 24) | GLYPH_RGB);
@@ -189,10 +178,6 @@ public final class TermuxAppIconDrawable extends Drawable {
         float top = b.exactCenterY() - side * 0.5f;
         mBodyRect.set(left, top, left + side, top + side);
         mShadowRect.set(left, top + shadowDy, left + side, top + side + shadowDy);
-
-        float halfStroke = mBorderPaint.getStrokeWidth() * 0.5f;
-        mBorderRect.set(left + halfStroke, top + halfStroke, left + side - halfStroke, top + side - halfStroke);
-        mBorderCornerRadius = Math.max(1f, side * 0.24f - halfStroke);
 
         float safeStart = 18f;
         float safeSpan = 72f;
@@ -244,9 +229,6 @@ public final class TermuxAppIconDrawable extends Drawable {
             canvas.drawRoundRect(mShadowRect, cornerRadius, cornerRadius, mShadowPaint);
         }
         canvas.drawRoundRect(mBodyRect, cornerRadius, cornerRadius, mBodyPaint);
-        if ((mBorderPaint.getColor() >>> 24) > 0) {
-            canvas.drawRoundRect(mBorderRect, mBorderCornerRadius, mBorderCornerRadius, mBorderPaint);
-        }
         canvas.drawPath(mChevronPath, mChevronPaint);
 
         if ((mUnderscorePaint.getColor() >>> 24) > 0) {
@@ -277,7 +259,6 @@ public final class TermuxAppIconDrawable extends Drawable {
     @Override
     public void setColorFilter(@Nullable ColorFilter colorFilter) {
         mBodyPaint.setColorFilter(colorFilter);
-        mBorderPaint.setColorFilter(colorFilter);
         mChevronPaint.setColorFilter(colorFilter);
         mUnderscorePaint.setColorFilter(colorFilter);
         mDigitPaint.setColorFilter(colorFilter);
