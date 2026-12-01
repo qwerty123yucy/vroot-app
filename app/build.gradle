@@ -30,8 +30,8 @@ android {
         applicationId "com.vroot.app"
         minSdkVersion 24
         targetSdkVersion 36
-        versionCode 108
-        versionName "0.3.3+debian13"
+        versionCode 109
+        versionName "0.3.4+debian13"
 
         if (appVersionName) versionName = appVersionName
         validateVersionName(versionName)
