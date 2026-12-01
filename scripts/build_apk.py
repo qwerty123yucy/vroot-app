@@ -653,7 +653,7 @@ def main():
             [
                 "java", "-cp", f"{TOOLS}/r8.jar",
                 "com.android.tools.r8.D8",
-                "--release", "--min-api", "24",
+                "--release", "--min-api", "34",
                 "--lib", ANDROID_JAR,
                 "--classpath", filtered_jar,
                 "--output", f"{WORK}/patch-dex",
@@ -672,7 +672,7 @@ def main():
             [
                 "java", "-cp", f"{TOOLS}/r8.jar",
                 "com.android.tools.r8.D8",
-                "--release", "--min-api", "24",
+                "--release", "--min-api", "34",
                 "--lib", ANDROID_JAR,
                 "--output", f"{WORK}/final-dex",
                 rest_dex_path,
@@ -814,6 +814,7 @@ def main():
         assert "warn:" not in badging_proc.stderr and "warn:" not in badging_proc.stdout, (
             f"Unexpected aapt2 badging warnings:\n{badging_proc.stderr}\n{badging_proc.stdout}"
         )
+        assert "minSdkVersion:'34'" in badging_proc.stdout, "Expected minSdkVersion:'34'"
         assert "targetSdkVersion:'36'" in badging_proc.stdout, "Expected targetSdkVersion:'36'"
         assert "compileSdkVersion='36'" in badging_proc.stdout, "Expected compileSdkVersion='36'"
         assert "REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" not in badging_proc.stdout, "Restricted battery permission must not be present"
