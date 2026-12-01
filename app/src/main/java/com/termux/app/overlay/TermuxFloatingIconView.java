@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
 import android.os.SystemClock;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -14,9 +15,9 @@ import android.view.animation.LinearInterpolator;
 import androidx.annotation.NonNull;
 
 /**
- * Compact floating Termux app-icon view hosted in {@code WindowManager} while Termux runs in the
- * background. Supports free 2D placement anywhere within display-global safe bounds (no forced
- * horizontal edge snapping), tap-to-return, and smooth 30fps-capped breathing session indicators.
+ * Compact floating vroot icon view hosted in {@code WindowManager} across foreground and
+ * background. Supports system-timed long-press-to-drag within display-global safe bounds,
+ * tap-to-return, and smooth 30fps-capped breathing indicators for background session activity.
  */
 public final class TermuxFloatingIconView extends View {
 
@@ -48,14 +49,13 @@ public final class TermuxFloatingIconView extends View {
 
     private int mWindowX = 0;
     private int mWindowY = 0;
-    private float mDownRawX = 0f;
-    private float mDownRawY = 0f;
-    private int mDownStartX = 0;
-    private int mDownStartY = 0;
-    private boolean mDragging = false;
+    private int mActivePointerId = MotionEvent.INVALID_POINTER_ID;
+    private final FloatingOverlayEngine.DragGestureController mGestureController =
+        new FloatingOverlayEngine.DragGestureController();
     private long mLastBreathDrawMs = 0L;
     private FloatingOverlayEngine.SafeBounds mActiveDragBounds;
     private ValueAnimator mBreathAnimator;
+    private final Runnable mLongPressRunnable;
 
     public TermuxFloatingIconView(@NonNull Context context, @NonNull HostCallbacks callbacks) {
         super(context);
@@ -70,8 +70,18 @@ public final class TermuxFloatingIconView extends View {
         mTouchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         mIconDrawable = new TermuxAppIconDrawable(context);
         mIconDrawable.setCallback(this);
+        mLongPressRunnable = this::onLongPressTimeoutReached;
         setContentDescription("Return to vroot");
         setClickable(true);
+        setLongClickable(true);
+    }
+
+    private void onLongPressTimeoutReached() {
+        mCallbacks.onRefreshDragBounds();
+        if (mGestureController.onLongPressTimeout(mWindowX, mWindowY)) {
+            mIconDrawable.setTouching(true);
+            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        }
     }
 
     public int getIconSizePx() {
@@ -79,7 +89,7 @@ public final class TermuxFloatingIconView extends View {
     }
 
     public boolean isDragging() {
-        return mDragging;
+        return mGestureController.isDragging();
     }
 
     public void setWindowPosition(int x, int y) {
@@ -143,13 +153,14 @@ public final class TermuxFloatingIconView extends View {
     protected void onWindowVisibilityChanged(int visibility) {
         super.onWindowVisibilityChanged(visibility);
         if (visibility != View.VISIBLE) {
+            abortTouchGesture(false);
             stopBreathingImmediately();
         }
     }
 
     @Override
     protected void onDetachedFromWindow() {
-        mIconDrawable.setTouching(false);
+        abortTouchGesture(false);
         stopBreathingImmediately();
         super.onDetachedFromWindow();
     }
@@ -196,54 +207,75 @@ public final class TermuxFloatingIconView extends View {
     public boolean onTouchEvent(MotionEvent event) {
         if (event == null) return false;
         switch (event.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN:
-                mIconDrawable.setTouching(true);
-                mDragging = false;
-                mDownRawX = event.getRawX();
-                mDownRawY = event.getRawY();
+            case MotionEvent.ACTION_DOWN: {
+                removeCallbacks(mLongPressRunnable);
+                mIconDrawable.setTouching(false);
+                mActivePointerId = event.getPointerId(0);
                 mCallbacks.onRefreshDragBounds();
-                mDownStartX = mWindowX;
-                mDownStartY = mWindowY;
+                mGestureController.onDown(event.getRawX(), event.getRawY());
+                long timeoutMs = Math.max(100L, (long) ViewConfiguration.getLongPressTimeout());
+                postDelayed(mLongPressRunnable, timeoutMs);
                 return true;
+            }
 
             case MotionEvent.ACTION_MOVE: {
-                float dx = event.getRawX() - mDownRawX;
-                float dy = event.getRawY() - mDownRawY;
-                if (!mDragging && (dx * dx + dy * dy) > (float) (mTouchSlop * mTouchSlop)) {
-                    mDragging = true;
+                if (mActivePointerId == MotionEvent.INVALID_POINTER_ID
+                    || event.findPointerIndex(mActivePointerId) != 0) {
+                    return true;
                 }
-                if (mDragging && mActiveDragBounds != null) {
-                    int candidateX = mDownStartX + Math.round(dx);
-                    int candidateY = mDownStartY + Math.round(dy);
-                    FloatingOverlayEngine.Position clamped =
-                        FloatingOverlayEngine.clampDragPosition(mActiveDragBounds, candidateX, candidateY);
-                    mWindowX = clamped.x;
-                    mWindowY = clamped.y;
+                FloatingOverlayEngine.Position next = mGestureController.onMove(
+                    event.getRawX(), event.getRawY(), mTouchSlop, mActiveDragBounds);
+                if (!mGestureController.isPendingLongPress()) {
+                    removeCallbacks(mLongPressRunnable);
+                }
+                if (next != null) {
+                    mWindowX = next.x;
+                    mWindowY = next.y;
                     mCallbacks.onPositionUpdated(mWindowX, mWindowY);
                 }
                 return true;
             }
 
-            case MotionEvent.ACTION_UP:
-                mIconDrawable.setTouching(false);
-                if (!mDragging) {
-                    performClick();
-                } else {
-                    settleFreePositionOnRelease();
+            case MotionEvent.ACTION_POINTER_UP: {
+                int actionIndex = event.getActionIndex();
+                if (event.getPointerId(actionIndex) == mActivePointerId) {
+                    finishTouchUp();
                 }
-                mDragging = false;
+                return true;
+            }
+
+            case MotionEvent.ACTION_UP:
+                finishTouchUp();
                 return true;
 
             case MotionEvent.ACTION_CANCEL:
-                mIconDrawable.setTouching(false);
-                if (mDragging) {
-                    settleFreePositionOnRelease();
-                }
-                mDragging = false;
+                abortTouchGesture(true);
                 return true;
 
             default:
                 return super.onTouchEvent(event);
+        }
+    }
+
+    private void finishTouchUp() {
+        removeCallbacks(mLongPressRunnable);
+        mActivePointerId = MotionEvent.INVALID_POINTER_ID;
+        mIconDrawable.setTouching(false);
+        FloatingOverlayEngine.ReleaseAction action = mGestureController.onUp();
+        if (action == FloatingOverlayEngine.ReleaseAction.CLICK) {
+            performClick();
+        } else if (action == FloatingOverlayEngine.ReleaseAction.SETTLE_DRAG) {
+            settleFreePositionOnRelease();
+        }
+    }
+
+    private void abortTouchGesture(boolean settleIfDragging) {
+        removeCallbacks(mLongPressRunnable);
+        mActivePointerId = MotionEvent.INVALID_POINTER_ID;
+        mIconDrawable.setTouching(false);
+        FloatingOverlayEngine.ReleaseAction action = mGestureController.onCancel();
+        if (settleIfDragging && action == FloatingOverlayEngine.ReleaseAction.SETTLE_DRAG) {
+            settleFreePositionOnRelease();
         }
     }
 

@@ -124,11 +124,11 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
             screen.addPreference(bgCategory);
 
             mFloatingOverlayPreference = new FloatingOverlaySwitchPreference(context);
-            mFloatingOverlayPreference.setTitle("Background Floating Icon");
+            mFloatingOverlayPreference.setTitle("Floating Icon");
             mFloatingOverlayPreference.setSummaryOff(
-                "Disabled. Show a compact floating vroot icon when vroot goes to background (independent of wakelock).");
+                "Disabled. Show a compact floating vroot icon for background session activity and quick return (independent of wakelock).");
             mFloatingOverlayPreference.setSummaryOn(
-                "Enabled. Floating vroot icon appears in background to prevent freezing; tap it to return.");
+                "Enabled. Shows background session activity, returns to vroot on tap, and repositions on long press.");
             bgCategory.addPreference(mFloatingOverlayPreference);
             syncFloatingOverlaySwitchState(context);
 
@@ -271,7 +271,7 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
             }
             TermuxFloatingOverlayManager.getInstance(context).syncPreferenceAndPermission(context);
             if (granted) {
-                Logger.showToast(context, "Background floating icon enabled", false);
+                Logger.showToast(context, "Floating icon enabled", false);
             } else {
                 Logger.showToast(context, "Display over other apps permission not granted", false);
             }
@@ -308,7 +308,7 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
             syncFloatingOverlaySwitchState(context);
             new AlertDialog.Builder(context)
                 .setTitle("Display Over Other Apps")
-                .setMessage("The optional floating vroot icon lets you switch back to active terminal sessions with one tap. "
+                .setMessage("The optional floating vroot icon shows background session activity and lets you return to vroot with one tap (long press to reposition). "
                     + "Granting 'Display over other apps' is completely optional and can be revoked anytime.")
                 .setNegativeButton(android.R.string.cancel, null)
                 .setPositiveButton("Open Settings", (d, w) -> {

@@ -122,6 +122,11 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
         public void onBell(TerminalSession session) {
             onSessionOutputActivity(session);
         }
+
+        @Override
+        public void onOscNotification(TerminalSession session, String title, String body) {
+            onSessionOutputActivity(session);
+        }
     };
 
     /** The wake lock and wifi lock are always acquired and released together. */
