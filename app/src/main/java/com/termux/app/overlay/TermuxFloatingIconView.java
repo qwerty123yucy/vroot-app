@@ -5,14 +5,11 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
-import android.media.AudioAttributes;
-import android.os.Build;
 import android.os.SystemClock;
 import android.os.VibrationAttributes;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.os.VibratorManager;
-import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -83,8 +80,6 @@ public final class TermuxFloatingIconView extends View {
         setLongClickable(true);
     }
 
-    private static final long DRAG_UNLOCK_VIBRATE_MS = 32L;
-
     private void onLongPressTimeoutReached() {
         mCallbacks.onRefreshDragBounds();
         if (mGestureController.onLongPressTimeout(mWindowX, mWindowY)) {
@@ -94,42 +89,14 @@ public final class TermuxFloatingIconView extends View {
         }
     }
 
-    @SuppressWarnings("deprecation")
     private void triggerDragUnlockVibration() {
         try {
-            Context ctx = getContext().getApplicationContext();
-            Vibrator vibrator;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                VibratorManager vm = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
-                vibrator = vm != null ? vm.getDefaultVibrator() : null;
-            } else {
-                vibrator = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
-            }
-            if (vibrator == null || !vibrator.hasVibrator()) {
-                performHapticFeedback(
-                    HapticFeedbackConstants.LONG_PRESS,
-                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
-                return;
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            VibratorManager vm = getContext().getSystemService(VibratorManager.class);
+            Vibrator vibrator = vm != null ? vm.getDefaultVibrator() : null;
+            if (vibrator != null && vibrator.hasVibrator()) {
                 vibrator.vibrate(
-                    VibrationEffect.createOneShot(DRAG_UNLOCK_VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE),
+                    VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK),
                     VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK));
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                vibrator.vibrate(
-                    VibrationEffect.createOneShot(DRAG_UNLOCK_VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE),
-                    new VibrationAttributes.Builder()
-                        .setUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
-                        .build());
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                vibrator.vibrate(
-                    VibrationEffect.createOneShot(DRAG_UNLOCK_VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE),
-                    new AudioAttributes.Builder()
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
-                        .build());
-            } else {
-                vibrator.vibrate(DRAG_UNLOCK_VIBRATE_MS);
             }
         } catch (Throwable ignored) {
         }
@@ -280,9 +247,13 @@ public final class TermuxFloatingIconView extends View {
                     removeCallbacks(mLongPressRunnable);
                 }
                 if (next != null) {
+                    boolean moved = (next.x != mWindowX) || (next.y != mWindowY);
                     mWindowX = next.x;
                     mWindowY = next.y;
-                    mCallbacks.onPositionUpdated(mWindowX, mWindowY);
+                    if (moved) {
+                        invalidate();
+                        mCallbacks.onPositionUpdated(mWindowX, mWindowY);
+                    }
                 }
                 return true;
             }
