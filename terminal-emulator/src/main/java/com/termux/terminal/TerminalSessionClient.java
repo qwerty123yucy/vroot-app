@@ -21,6 +21,8 @@ public interface TerminalSessionClient {
 
     void onColorsChanged(TerminalSession session);
 
+    void onOscNotification(TerminalSession session, String title, String body);
+
     void onTerminalCursorStateChange(boolean state);
 
 

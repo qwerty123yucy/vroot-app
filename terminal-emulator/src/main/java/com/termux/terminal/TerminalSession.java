@@ -290,6 +290,11 @@ public final class TerminalSession extends TerminalOutput {
         mClient.onColorsChanged(this);
     }
 
+    @Override
+    public void onOscNotification(String title, String body) {
+        mClient.onOscNotification(this, title, body);
+    }
+
     public int getPid() {
         return mShellPid;
     }

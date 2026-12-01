@@ -193,4 +193,71 @@ public class OperatingSystemControlTest extends TerminalTestCase {
 		assertEnteringStringGivesResponse("\033]10;?\033\\", "\033]10;rgb:abab/cdcd/0000\033\\");
 	}
 
+	public void testOsc9NotificationsAndConEmuSubcommandExclusion() {
+		withTerminalSized(10, 10);
+
+		// Standard iTerm2-style OSC 9 notifications terminated with BEL or ST
+		enterString("\033]9;Task completed\007");
+		enterString("\033]9;Waiting for tool approval\033\\");
+		// Leading digits followed by non-digits (e.g. "100% done") are genuine messages, not ConEmu subcommands
+		enterString("\033]9;100% complete\007");
+		enterString("\033]9;3 files modified\007");
+
+		// ConEmu numeric subcommands (progress bars 9;4;..., cwd 9;9;..., wait 9;5, etc.) must be ignored
+		enterString("\033]9;4;1;50\007");
+		enterString("\033]9;4;0\007");
+		enterString("\033]9;9;/root/vroot-app\007");
+		enterString("\033]9;5\007");
+		enterString("\033]9;12\033\\");
+
+		// Blank or control-only payloads must be ignored
+		enterString("\033]9;\007");
+		enterString("\033]9;     \u0001\u0085  \033\\");
+
+		// Whitespace collapsing and control character stripping
+		enterString("\033]9;  Build   passed\u0001\u0085  \033\\");
+		assertEquals("Build passed", TerminalEmulator.sanitizeOscNotificationText("  Build\n\tpassed\u0001\u007f  "));
+
+		List<OscNotification> expected = new ArrayList<>();
+		expected.add(new OscNotification(null, "Task completed"));
+		expected.add(new OscNotification(null, "Waiting for tool approval"));
+		expected.add(new OscNotification(null, "100% complete"));
+		expected.add(new OscNotification(null, "3 files modified"));
+		expected.add(new OscNotification(null, "Build passed"));
+		assertEquals(expected, mOutput.notifications);
+
+		// Surrogate-pair-safe length truncation at 200 UTF-16 code units
+		mOutput.notifications.clear();
+		StringBuilder longMsg = new StringBuilder();
+		for (int i = 0; i < 198; i++) longMsg.append('a');
+		longMsg.append("\uD83D\uDE80trailing"); // surrogate pair straddling index 198..199
+		enterString("\033]9;" + longMsg + "\007");
+		assertEquals(1, mOutput.notifications.size());
+		String truncated = mOutput.notifications.get(0).body;
+		assertTrue(truncated.length() <= 200);
+		assertTrue(truncated.endsWith("\u2026"));
+		assertFalse(Character.isHighSurrogate(truncated.charAt(truncated.length() - 2)));
+	}
+
+	public void testOsc777Notifications() {
+		withTerminalSized(10, 10);
+
+		enterString("\033]777;notify;Claude Code;Build & tests succeeded\007");
+		enterString("\033]777;notify;Agent;Step 1; Step 2 done\033\\");
+		enterString("\033]777;notify;;Body without title\007");
+		enterString("\033]777;notify;Title without body;\007");
+
+		// Non-notify urxvt extensions and empty notifications must be ignored
+		enterString("\033]777;font;size;14\007");
+		enterString("\033]777;tabbedx;new_tab\007");
+		enterString("\033]777;notify;;   \007");
+
+		List<OscNotification> expected = new ArrayList<>();
+		expected.add(new OscNotification("Claude Code", "Build & tests succeeded"));
+		expected.add(new OscNotification("Agent", "Step 1; Step 2 done"));
+		expected.add(new OscNotification(null, "Body without title"));
+		expected.add(new OscNotification("Title without body", null));
+		assertEquals(expected, mOutput.notifications);
+	}
+
 }

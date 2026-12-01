@@ -19,89 +19,45 @@ public class FloatingOverlayEngineTest extends TestCase {
     private static void assertInvariants(FloatingOverlayEngine.Snapshot s) {
         assertNotNull(s);
         assertTrue(s.activeWorkCount >= 0);
-        assertTrue(s.startedActivityCount >= 0);
         assertEquals(s.serviceRunning && s.activeWorkCount > 0, s.hasActiveWork);
-        assertEquals(s.startedActivityCount > 0 || s.changingConfigurations, s.appInForeground);
         assertEquals(s.userEnabled && s.overlayPermissionGranted, s.effectiveEnabled);
-        assertEquals(s.hasActiveWork && s.effectiveEnabled && !s.appInForeground, s.shouldShowOverlay);
+        assertEquals(s.hasActiveWork && s.effectiveEnabled, s.shouldShowOverlay);
 
         if (!s.serviceRunning) assertFalse(s.shouldShowOverlay);
         if (s.activeWorkCount == 0) assertFalse(s.shouldShowOverlay);
-        if (s.startedActivityCount > 0) assertFalse(s.shouldShowOverlay);
         if (!s.userEnabled || !s.overlayPermissionGranted) assertFalse(s.shouldShowOverlay);
     }
 
-    public void testBasicForegroundBackgroundTransitions() {
+    public void testServiceAndPreferenceVisibilityLifecycle() {
         FloatingOverlayEngine engine = new FloatingOverlayEngine();
         assertInvariants(engine.getSnapshot());
         assertFalse(engine.getSnapshot().shouldShowOverlay);
 
-        // Service starts with 1 session, TermuxActivity in foreground, overlay enabled + permitted
+        // Service starts with 1 active session, overlay enabled + permitted -> visible across foreground & background
         engine.onServiceStateChanged(true, 1);
         engine.onPreferenceOrPermissionChanged(true, true);
-        engine.onActivityStarted(101);
         assertInvariants(engine.getSnapshot());
-        assertFalse("Must stay hidden while TermuxActivity is started", engine.getSnapshot().shouldShowOverlay);
+        assertTrue("Must show whenever active session exists and overlay is enabled + permitted",
+            engine.getSnapshot().shouldShowOverlay);
 
-        // User switches to another app -> TermuxActivity stops -> floating icon appears
-        long grace = engine.onActivityStopped(101, false);
-        assertEquals(0L, grace);
-        assertInvariants(engine.getSnapshot());
-        assertTrue("Must appear when app goes to background with active session", engine.getSnapshot().shouldShowOverlay);
-
-        // Tapping floating icon brings TermuxActivity back -> floating icon hides immediately
-        engine.onActivityStarted(101);
+        // Last session exits (activeWorkCount == 0) -> hides
+        engine.onServiceStateChanged(true, 0);
         assertInvariants(engine.getSnapshot());
         assertFalse(engine.getSnapshot().shouldShowOverlay);
 
-        // Service exits while in background -> floating icon must detach
-        engine.onActivityStopped(101, false);
-        assertTrue(engine.getSnapshot().shouldShowOverlay);
-        engine.onServiceStateChanged(false, 0);
+        // New session opens -> shows again
+        engine.onServiceStateChanged(true, 2);
         assertInvariants(engine.getSnapshot());
+        assertTrue(engine.getSnapshot().shouldShowOverlay);
+
+        // Service exits -> detaches immediately
+        engine.onServiceStateChanged(false, 2);
+        assertInvariants(engine.getSnapshot());
+        assertEquals(0, engine.getSnapshot().activeWorkCount);
         assertFalse("Must detach when service stops", engine.getSnapshot().shouldShowOverlay);
     }
 
-    public void testMultiActivityTransitionAndConfigChangeGrace() {
-        FloatingOverlayEngine engine = new FloatingOverlayEngine();
-        engine.onServiceStateChanged(true, 2);
-        engine.onPreferenceOrPermissionChanged(true, true);
-
-        // TermuxActivity (101) -> opens SettingsActivity (202): 202 starts before 101 stops
-        engine.onActivityStarted(101);
-        engine.onActivityStarted(202);
-        engine.onActivityStopped(101, false);
-        assertInvariants(engine.getSnapshot());
-        assertEquals(1, engine.getSnapshot().startedActivityCount);
-        assertFalse("No flicker during internal Activity transition", engine.getSnapshot().shouldShowOverlay);
-
-        // SettingsActivity rotates (isChangingConfigurations = true)
-        long token1 = engine.onActivityStopped(202, true);
-        assertTrue(token1 != 0L);
-        assertInvariants(engine.getSnapshot());
-        assertTrue(engine.getSnapshot().changingConfigurations);
-        assertFalse("Must not flash overlay during configuration recreation", engine.getSnapshot().shouldShowOverlay);
-
-        // Recreated SettingsActivity (203) starts before timeout -> stale token1 must become no-op
-        engine.onActivityStarted(203);
-        assertFalse(engine.getSnapshot().changingConfigurations);
-        engine.onConfigChangeGraceExpired(token1);
-        assertInvariants(engine.getSnapshot());
-        assertFalse(engine.getSnapshot().shouldShowOverlay);
-
-        // If recreation stops with isChangingConfigurations=true and never restarts (aborted), timeout clears grace
-        long token2 = engine.onActivityStopped(203, true);
-        assertFalse(engine.getSnapshot().shouldShowOverlay);
-        // Wrong/stale token does nothing
-        engine.onConfigChangeGraceExpired(token1);
-        assertFalse(engine.getSnapshot().shouldShowOverlay);
-        // Matching token expires grace -> now genuinely in background -> shows overlay
-        engine.onConfigChangeGraceExpired(token2);
-        assertInvariants(engine.getSnapshot());
-        assertTrue(engine.getSnapshot().shouldShowOverlay);
-    }
-
-    public void testPermissionRevocationAndIdempotentDuplicateLifecycleEvents() {
+    public void testPermissionRevocationAndIdempotentDuplicateEvents() {
         FloatingOverlayEngine engine = new FloatingOverlayEngine();
         AtomicInteger invalidations = new AtomicInteger(0);
         engine.setInvalidationListener(invalidations::incrementAndGet);
@@ -116,15 +72,81 @@ public class FloatingOverlayEngineTest extends TestCase {
         engine.onServiceStateChanged(true, 1);
         assertEquals(countAfterEnable, invalidations.get());
 
-        // Stopping an unknown activity token must never make count negative
-        engine.onActivityStopped(999, false);
-        assertInvariants(engine.getSnapshot());
-        assertEquals(0, engine.getSnapshot().startedActivityCount);
-
         // Revoking overlay permission while enabled hides overlay immediately
         engine.onPreferenceOrPermissionChanged(true, false);
         assertInvariants(engine.getSnapshot());
         assertFalse(engine.getSnapshot().shouldShowOverlay);
+
+        // Disabling preference while permission granted also hides immediately
+        engine.onPreferenceOrPermissionChanged(false, true);
+        assertInvariants(engine.getSnapshot());
+        assertFalse(engine.getSnapshot().shouldShowOverlay);
+    }
+
+    public void testLongPressToDragStateMachineAndZeroJumpAnchor() {
+        FloatingOverlayEngine.SafeBounds bounds = FloatingOverlayEngine.computeSafeBounds(
+            1080, 2400, 0, 96, 0, 64, 93, 15, 12, 36);
+        final int slop = 24;
+        FloatingOverlayEngine.DragGestureController gesture = new FloatingOverlayEngine.DragGestureController();
+        assertEquals(FloatingOverlayEngine.GesturePhase.IDLE, gesture.getPhase());
+
+        // 1. Quick tap with minor sub-slop finger roll -> CLICK, never drags, stale timeout is no-op
+        gesture.onDown(900f, 600f);
+        assertEquals(FloatingOverlayEngine.GesturePhase.PENDING_LONG_PRESS, gesture.getPhase());
+        assertNull(gesture.onMove(912f, 610f, slop, bounds));
+        assertTrue(gesture.isPendingLongPress());
+        assertEquals(FloatingOverlayEngine.ReleaseAction.CLICK, gesture.onUp());
+        assertEquals(FloatingOverlayEngine.GesturePhase.IDLE, gesture.getPhase());
+        assertFalse("Stale timer after UP must be ignored", gesture.onLongPressTimeout(972, 600));
+
+        // 2. Accidental swipe / scroll past icon before long-press timeout -> CANCELLED (neither drags nor clicks!)
+        gesture.onDown(900f, 600f);
+        assertNull(gesture.onMove(900f - 40f, 600f + 15f, slop, bounds));
+        assertEquals(FloatingOverlayEngine.GesturePhase.CANCELLED, gesture.getPhase());
+        assertFalse(gesture.isPendingLongPress());
+        assertFalse("Timer firing after slop cancellation must be ignored", gesture.onLongPressTimeout(972, 600));
+        assertNull("Further movement while cancelled must not drag", gesture.onMove(500f, 800f, slop, bounds));
+        assertEquals("Releasing after accidental swipe must NOT trigger click",
+            FloatingOverlayEngine.ReleaseAction.NONE, gesture.onUp());
+        assertEquals(FloatingOverlayEngine.GesturePhase.IDLE, gesture.getPhase());
+
+        // 3. Genuine hold within slop -> long-press unlocks DRAGGING with zero jump from sub-slop drift
+        gesture.onDown(900f, 600f);
+        // Finger drifts slightly within slop (+10, -8) during hold
+        assertNull(gesture.onMove(910f, 592f, slop, bounds));
+        assertTrue(gesture.isPendingLongPress());
+        assertTrue("Long-press timeout while still pending must unlock drag",
+            gesture.onLongPressTimeout(950, 580));
+        assertTrue(gesture.isDragging());
+
+        // Zero-jump check: moving 0px from the hold coordinate (910, 592) keeps exact window (950, 580)
+        FloatingOverlayEngine.Position zeroDelta = gesture.onMove(910f, 592f, slop, bounds);
+        assertNotNull(zeroDelta);
+        assertEquals(950, zeroDelta.x);
+        assertEquals(580, zeroDelta.y);
+
+        // Subsequent drag moves smoothly and clamps to safe bounds
+        FloatingOverlayEngine.Position dragged = gesture.onMove(510f, 792f, slop, bounds);
+        assertNotNull(dragged);
+        assertEquals(550, dragged.x);
+        assertEquals(780, dragged.y);
+
+        FloatingOverlayEngine.Position clampedEdge = gesture.onMove(-500f, -500f, slop, bounds);
+        assertNotNull(clampedEdge);
+        assertEquals(bounds.minX, clampedEdge.x);
+        assertEquals(bounds.minY, clampedEdge.y);
+
+        assertEquals(FloatingOverlayEngine.ReleaseAction.SETTLE_DRAG, gesture.onUp());
+        assertFalse(gesture.isDragging());
+        assertEquals(FloatingOverlayEngine.GesturePhase.IDLE, gesture.getPhase());
+
+        // 4. ACTION_CANCEL during PENDING_LONG_PRESS vs DRAGGING
+        gesture.onDown(400f, 400f);
+        assertEquals(FloatingOverlayEngine.ReleaseAction.NONE, gesture.onCancel());
+        gesture.onDown(400f, 400f);
+        assertTrue(gesture.onLongPressTimeout(400, 400));
+        assertEquals(FloatingOverlayEngine.ReleaseAction.SETTLE_DRAG, gesture.onCancel());
+        assertEquals(FloatingOverlayEngine.GesturePhase.IDLE, gesture.getPhase());
     }
 
     public void testSafeBoundsFreePlacementAndUltrawideCutoutRotation() {
@@ -253,34 +275,20 @@ public class FloatingOverlayEngineTest extends TestCase {
 
     public void testRandomizedEventTrajectoryInvariants() {
         FloatingOverlayEngine engine = new FloatingOverlayEngine();
+        FloatingOverlayEngine.DragGestureController gesture = new FloatingOverlayEngine.DragGestureController();
         Random rng = new Random(0x5EED2026L);
-        List<Long> tokens = new ArrayList<>();
         long prevGen = -1L;
 
         for (int step = 0; step < 5000; step++) {
-            int op = rng.nextInt(6);
+            int op = rng.nextInt(4);
             switch (op) {
                 case 0:
-                    engine.onActivityStarted(1 + rng.nextInt(4));
-                    break;
-                case 1: {
-                    long tok = engine.onActivityStopped(1 + rng.nextInt(4), rng.nextBoolean());
-                    if (tok != 0L) tokens.add(tok);
-                    break;
-                }
-                case 2:
-                    if (!tokens.isEmpty()) {
-                        long tok = tokens.get(rng.nextInt(tokens.size()));
-                        engine.onConfigChangeGraceExpired(tok);
-                    }
-                    break;
-                case 3:
                     engine.onServiceStateChanged(rng.nextBoolean(), rng.nextInt(5) - 1);
                     break;
-                case 4:
+                case 1:
                     engine.onPreferenceOrPermissionChanged(rng.nextBoolean(), rng.nextBoolean());
                     break;
-                case 5: {
+                case 2: {
                     int w = 50 + rng.nextInt(2600);
                     int h = 50 + rng.nextInt(2600);
                     FloatingOverlayEngine.SafeBounds b = FloatingOverlayEngine.computeSafeBounds(
@@ -294,6 +302,37 @@ public class FloatingOverlayEngineTest extends TestCase {
                     assertTrue(s.targetY >= b.minY && s.targetY <= b.maxY);
                     assertTrue(s.xPermille >= 0 && s.xPermille <= FloatingOverlayEngine.PERMILLE_MAX);
                     assertTrue(s.yPermille >= 0 && s.yPermille <= FloatingOverlayEngine.PERMILLE_MAX);
+                    break;
+                }
+                case 3: {
+                    FloatingOverlayEngine.SafeBounds b = FloatingOverlayEngine.computeSafeBounds(
+                        1080, 2400, 0, 96, 0, 64, 93, 15, 12, 36);
+                    switch (rng.nextInt(5)) {
+                        case 0:
+                            gesture.onDown(rng.nextInt(1080), rng.nextInt(2400));
+                            break;
+                        case 1: {
+                            FloatingOverlayEngine.Position p = gesture.onMove(
+                                rng.nextInt(1200) - 60, rng.nextInt(2600) - 100, 24, b);
+                            if (p != null) {
+                                assertTrue(gesture.isDragging());
+                                assertTrue(p.x >= b.minX && p.x <= b.maxX);
+                                assertTrue(p.y >= b.minY && p.y <= b.maxY);
+                            }
+                            break;
+                        }
+                        case 2:
+                            gesture.onLongPressTimeout(b.minX + 100, b.minY + 100);
+                            break;
+                        case 3:
+                            gesture.onUp();
+                            assertEquals(FloatingOverlayEngine.GesturePhase.IDLE, gesture.getPhase());
+                            break;
+                        case 4:
+                            gesture.onCancel();
+                            assertEquals(FloatingOverlayEngine.GesturePhase.IDLE, gesture.getPhase());
+                            break;
+                    }
                     break;
                 }
             }
@@ -332,23 +371,10 @@ public class FloatingOverlayEngineTest extends TestCase {
                 Random rng = new Random(1000L + tid);
                 startGate.await();
                 for (int i = 0; i < iterations; i++) {
-                    switch (rng.nextInt(4)) {
-                        case 0:
-                            engine.onActivityStarted(1 + rng.nextInt(3));
-                            break;
-                        case 1: {
-                            long tok = engine.onActivityStopped(1 + rng.nextInt(3), rng.nextBoolean());
-                            if (tok != 0L && rng.nextBoolean()) {
-                                engine.onConfigChangeGraceExpired(tok);
-                            }
-                            break;
-                        }
-                        case 2:
-                            engine.onServiceStateChanged(rng.nextBoolean(), rng.nextInt(4));
-                            break;
-                        case 3:
-                            engine.onPreferenceOrPermissionChanged(rng.nextBoolean(), rng.nextBoolean());
-                            break;
+                    if (rng.nextBoolean()) {
+                        engine.onServiceStateChanged(rng.nextBoolean(), rng.nextInt(4));
+                    } else {
+                        engine.onPreferenceOrPermissionChanged(rng.nextBoolean(), rng.nextBoolean());
                     }
                 }
                 return null;
@@ -362,12 +388,7 @@ public class FloatingOverlayEngineTest extends TestCase {
         pool.shutdown();
         assertTrue(pool.awaitTermination(5, TimeUnit.SECONDS));
 
-        // Deterministic final state after contention settles: background + active session + enabled + permitted -> true
-        engine.onActivityStopped(1, false);
-        engine.onActivityStopped(2, false);
-        engine.onActivityStopped(3, false);
-        long clearTok = engine.onActivityStopped(99, true);
-        if (clearTok != 0L) engine.onConfigChangeGraceExpired(clearTok);
+        // Deterministic final state after contention settles: active session + enabled + permitted -> true
         engine.onServiceStateChanged(true, 1);
         engine.onPreferenceOrPermissionChanged(true, true);
 
