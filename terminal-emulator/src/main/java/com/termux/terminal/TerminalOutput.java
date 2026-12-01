@@ -29,4 +29,7 @@ public abstract class TerminalOutput {
 
     public abstract void onColorsChanged();
 
+    /** Notify the terminal client of an explicit desktop notification escape sequence (OSC 9 / OSC 777). */
+    public abstract void onOscNotification(String title, String body);
+
 }

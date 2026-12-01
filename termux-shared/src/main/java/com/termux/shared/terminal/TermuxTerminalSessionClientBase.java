@@ -38,6 +38,10 @@ public class TermuxTerminalSessionClientBase implements TerminalSessionClient {
     }
 
     @Override
+    public void onOscNotification(TerminalSession session, String title, String body) {
+    }
+
+    @Override
     public void onTerminalCursorStateChange(boolean state) {
     }
 

@@ -3,15 +3,13 @@ package com.termux.app.overlay;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Set;
 
 /**
- * Pure, framework-independent state machine, safe-viewport docking geometry, and multi-session
- * breathing pulse coordinator for the Termux background floating icon overlay.
+ * Pure, framework-independent state machine, safe-viewport docking geometry, long-press drag
+ * gesture controller, and multi-session breathing pulse coordinator for the floating vroot icon.
  */
 public final class FloatingOverlayEngine {
 
@@ -44,43 +42,32 @@ public final class FloatingOverlayEngine {
         public final long generation;
         public final boolean serviceRunning;
         public final int activeWorkCount;
-        public final int startedActivityCount;
-        public final boolean changingConfigurations;
         public final boolean userEnabled;
         public final boolean overlayPermissionGranted;
         public final boolean hasActiveWork;
-        public final boolean appInForeground;
         public final boolean effectiveEnabled;
         public final boolean shouldShowOverlay;
 
         Snapshot(long generation,
                  boolean serviceRunning,
                  int activeWorkCount,
-                 int startedActivityCount,
-                 boolean changingConfigurations,
                  boolean userEnabled,
                  boolean overlayPermissionGranted) {
             if (activeWorkCount < 0) throw new IllegalArgumentException("activeWorkCount < 0");
-            if (startedActivityCount < 0) throw new IllegalArgumentException("startedActivityCount < 0");
             this.generation = generation;
             this.serviceRunning = serviceRunning;
             this.activeWorkCount = activeWorkCount;
-            this.startedActivityCount = startedActivityCount;
-            this.changingConfigurations = changingConfigurations;
             this.userEnabled = userEnabled;
             this.overlayPermissionGranted = overlayPermissionGranted;
             this.hasActiveWork = serviceRunning && activeWorkCount > 0;
-            this.appInForeground = startedActivityCount > 0 || changingConfigurations;
             this.effectiveEnabled = userEnabled && overlayPermissionGranted;
-            this.shouldShowOverlay = this.hasActiveWork && this.effectiveEnabled && !this.appInForeground;
+            this.shouldShowOverlay = this.hasActiveWork && this.effectiveEnabled;
         }
 
         public boolean hasSameDecision(Snapshot other) {
             if (other == null) return false;
             return serviceRunning == other.serviceRunning
                 && activeWorkCount == other.activeWorkCount
-                && startedActivityCount == other.startedActivityCount
-                && changingConfigurations == other.changingConfigurations
                 && userEnabled == other.userEnabled
                 && overlayPermissionGranted == other.overlayPermissionGranted
                 && shouldShowOverlay == other.shouldShowOverlay;
@@ -91,8 +78,6 @@ public final class FloatingOverlayEngine {
             return "Snapshot{gen=" + generation
                 + ", service=" + serviceRunning
                 + ", work=" + activeWorkCount
-                + ", started=" + startedActivityCount
-                + ", configChange=" + changingConfigurations
                 + ", enabled=" + userEnabled
                 + ", perm=" + overlayPermissionGranted
                 + ", show=" + shouldShowOverlay + '}';
@@ -265,17 +250,122 @@ public final class FloatingOverlayEngine {
         return (float) (0.5d * (1.0d - Math.cos(2.0d * Math.PI * clamped)));
     }
 
+    /** Mutually exclusive phases of a touch interaction on the floating overlay icon. */
+    public enum GesturePhase {
+        IDLE,
+        PENDING_LONG_PRESS,
+        DRAGGING,
+        CANCELLED
+    }
+
+    /** Pure side-effect decision returned when a touch gesture ends or is cancelled. */
+    public enum ReleaseAction {
+        NONE,
+        CLICK,
+        SETTLE_DRAG
+    }
+
+    /**
+     * Pure, framework-independent state machine for system-timed long-press-to-drag:
+     * <ul>
+     *   <li>{@link GesturePhase#PENDING_LONG_PRESS}: entered on {@code ACTION_DOWN}; early release
+     *       emits {@link ReleaseAction#CLICK}, whereas movement past {@code touchSlopPx} before the
+     *       long-press timeout transitions to {@link GesturePhase#CANCELLED} (neither drags nor clicks).</li>
+     *   <li>{@link GesturePhase#DRAGGING}: unlocked only when {@link #onLongPressTimeout(int, int)}
+     *       fires while still in {@link GesturePhase#PENDING_LONG_PRESS}, re-anchoring drag origin
+     *       to the latest pointer position so sub-slop hold drift causes zero position jump.</li>
+     * </ul>
+     */
+    public static final class DragGestureController {
+        private GesturePhase mPhase = GesturePhase.IDLE;
+        private float mDownRawX = 0f;
+        private float mDownRawY = 0f;
+        private float mLatestRawX = 0f;
+        private float mLatestRawY = 0f;
+        private float mDragAnchorRawX = 0f;
+        private float mDragAnchorRawY = 0f;
+        private int mDragStartWindowX = 0;
+        private int mDragStartWindowY = 0;
+
+        public GesturePhase getPhase() {
+            return mPhase;
+        }
+
+        public boolean isPendingLongPress() {
+            return mPhase == GesturePhase.PENDING_LONG_PRESS;
+        }
+
+        public boolean isDragging() {
+            return mPhase == GesturePhase.DRAGGING;
+        }
+
+        public void onDown(float rawX, float rawY) {
+            mPhase = GesturePhase.PENDING_LONG_PRESS;
+            mDownRawX = rawX;
+            mDownRawY = rawY;
+            mLatestRawX = rawX;
+            mLatestRawY = rawY;
+        }
+
+        public Position onMove(float rawX, float rawY, int touchSlopPx, SafeBounds bounds) {
+            if (mPhase == GesturePhase.PENDING_LONG_PRESS) {
+                mLatestRawX = rawX;
+                mLatestRawY = rawY;
+                float dx = rawX - mDownRawX;
+                float dy = rawY - mDownRawY;
+                long slop = Math.max(0, touchSlopPx);
+                if ((dx * dx + dy * dy) > (float) (slop * slop)) {
+                    mPhase = GesturePhase.CANCELLED;
+                }
+                return null;
+            }
+            if (mPhase == GesturePhase.DRAGGING && bounds != null) {
+                int candidateX = mDragStartWindowX + Math.round(rawX - mDragAnchorRawX);
+                int candidateY = mDragStartWindowY + Math.round(rawY - mDragAnchorRawY);
+                return clampDragPosition(bounds, candidateX, candidateY);
+            }
+            return null;
+        }
+
+        public boolean onLongPressTimeout(int currentWindowX, int currentWindowY) {
+            if (mPhase != GesturePhase.PENDING_LONG_PRESS) {
+                return false;
+            }
+            mPhase = GesturePhase.DRAGGING;
+            mDragAnchorRawX = mLatestRawX;
+            mDragAnchorRawY = mLatestRawY;
+            mDragStartWindowX = currentWindowX;
+            mDragStartWindowY = currentWindowY;
+            return true;
+        }
+
+        public ReleaseAction onUp() {
+            GesturePhase prev = mPhase;
+            mPhase = GesturePhase.IDLE;
+            if (prev == GesturePhase.PENDING_LONG_PRESS) {
+                return ReleaseAction.CLICK;
+            }
+            if (prev == GesturePhase.DRAGGING) {
+                return ReleaseAction.SETTLE_DRAG;
+            }
+            return ReleaseAction.NONE;
+        }
+
+        public ReleaseAction onCancel() {
+            GesturePhase prev = mPhase;
+            mPhase = GesturePhase.IDLE;
+            return prev == GesturePhase.DRAGGING ? ReleaseAction.SETTLE_DRAG : ReleaseAction.NONE;
+        }
+    }
+
     private final Object mLock = new Object();
-    private final Set<Integer> mStartedActivities = new HashSet<>();
 
     private boolean mServiceRunning = false;
     private int mActiveWorkCount = 0;
-    private boolean mChangingConfigurations = false;
-    private long mConfigGraceToken = 0L;
     private boolean mUserEnabled = false;
     private boolean mOverlayPermissionGranted = false;
     private long mGeneration = 0L;
-    private Snapshot mCurrentSnapshot = new Snapshot(0L, false, 0, 0, false, false, false);
+    private Snapshot mCurrentSnapshot = new Snapshot(0L, false, 0, false, false);
     private volatile Runnable mInvalidationListener;
 
     public void setInvalidationListener(Runnable listener) {
@@ -286,49 +376,6 @@ public final class FloatingOverlayEngine {
         synchronized (mLock) {
             return mCurrentSnapshot;
         }
-    }
-
-    public long onActivityStarted(int activityToken) {
-        boolean changed;
-        long graceToken;
-        synchronized (mLock) {
-            boolean added = mStartedActivities.add(activityToken);
-            boolean clearedConfig = mChangingConfigurations;
-            mChangingConfigurations = false;
-            graceToken = ++mConfigGraceToken;
-            changed = recomputeLocked(added || clearedConfig);
-        }
-        if (changed) notifyInvalidated();
-        return graceToken;
-    }
-
-    public long onActivityStopped(int activityToken, boolean isChangingConfigurations) {
-        boolean changed;
-        long graceToken = 0L;
-        synchronized (mLock) {
-            boolean removed = mStartedActivities.remove(activityToken);
-            boolean prevConfig = mChangingConfigurations;
-            if (mStartedActivities.isEmpty() && isChangingConfigurations) {
-                mChangingConfigurations = true;
-                graceToken = ++mConfigGraceToken;
-            } else if (!mStartedActivities.isEmpty()) {
-                mChangingConfigurations = false;
-            }
-            changed = recomputeLocked(removed || (prevConfig != mChangingConfigurations));
-        }
-        if (changed) notifyInvalidated();
-        return graceToken;
-    }
-
-    public void onConfigChangeGraceExpired(long token) {
-        boolean changed = false;
-        synchronized (mLock) {
-            if (mChangingConfigurations && token == mConfigGraceToken) {
-                mChangingConfigurations = false;
-                changed = recomputeLocked(true);
-            }
-        }
-        if (changed) notifyInvalidated();
     }
 
     public void onServiceStateChanged(boolean serviceRunning, int activeWorkCount) {
@@ -360,8 +407,6 @@ public final class FloatingOverlayEngine {
             mGeneration + 1L,
             mServiceRunning,
             mActiveWorkCount,
-            mStartedActivities.size(),
-            mChangingConfigurations,
             mUserEnabled,
             mOverlayPermissionGranted
         );

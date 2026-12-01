@@ -43,7 +43,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public final class TermuxFloatingOverlayManager implements Application.ActivityLifecycleCallbacks {
 
     private static final String LOG_TAG = "TermuxFloatingOverlay";
-    private static final long CONFIG_CHANGE_GRACE_MS = 600L;
     private static final long SESSION_PULSE_DEBOUNCE_MS = 120L;
 
     private static volatile TermuxFloatingOverlayManager sInstance;
@@ -440,7 +439,6 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
     @Override
     public void onActivityStarted(@NonNull Activity activity) {
         syncPreferenceAndPermission(activity);
-        mEngine.onActivityStarted(System.identityHashCode(activity));
     }
 
     @Override
@@ -454,11 +452,6 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
 
     @Override
     public void onActivityStopped(@NonNull Activity activity) {
-        final long graceToken = mEngine.onActivityStopped(
-            System.identityHashCode(activity), activity.isChangingConfigurations());
-        if (graceToken != 0L) {
-            mMainHandler.postDelayed(() -> mEngine.onConfigChangeGraceExpired(graceToken), CONFIG_CHANGE_GRACE_MS);
-        }
     }
 
     @Override

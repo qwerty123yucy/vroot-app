@@ -113,12 +113,16 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
 
 
 
+    private void reportNonCurrentSessionActivity(TerminalSession session) {
+        TermuxService service = mActivity.getTermuxService();
+        if (service != null && (!mActivity.isVisible() || session != mActivity.getCurrentSession())) {
+            service.onSessionOutputActivity(session);
+        }
+    }
+
     @Override
     public void onTextChanged(TerminalSession changedSession) {
-        TermuxService service = mActivity.getTermuxService();
-        if (service != null && !mActivity.isVisible()) {
-            service.onSessionOutputActivity(changedSession);
-        }
+        reportNonCurrentSessionActivity(changedSession);
         if (!mActivity.isVisible()) return;
 
         if (mActivity.getCurrentSession() == changedSession) mActivity.getTerminalView().onScreenUpdated();
@@ -126,18 +130,8 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
 
     @Override
     public void onTitleChanged(TerminalSession updatedSession) {
-        TermuxService service = mActivity.getTermuxService();
-        if (service != null && !mActivity.isVisible()) {
-            service.onSessionOutputActivity(updatedSession);
-        }
+        reportNonCurrentSessionActivity(updatedSession);
         if (!mActivity.isVisible()) return;
-
-        if (updatedSession != mActivity.getCurrentSession()) {
-            // Only show toast for other sessions than the current one, since the user
-            // probably consciously caused the title change to change in the current session
-            // and don't want an annoying toast for that.
-            mActivity.showToast(toToastTitle(updatedSession), true);
-        }
 
         termuxSessionListNotifyUpdated();
     }
@@ -211,10 +205,7 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
 
     @Override
     public void onBell(TerminalSession session) {
-        TermuxService service = mActivity.getTermuxService();
-        if (service != null && !mActivity.isVisible()) {
-            service.onSessionOutputActivity(session);
-        }
+        reportNonCurrentSessionActivity(session);
         if (!mActivity.isVisible()) return;
 
         switch (mActivity.getProperties().getBellBehaviour()) {
@@ -234,6 +225,45 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
     public void onColorsChanged(TerminalSession changedSession) {
         if (mActivity.isVisible() && mActivity.getCurrentSession() == changedSession)
             updateBackgroundColor();
+    }
+
+    @Override
+    public void onOscNotification(TerminalSession session, String title, String body) {
+        reportNonCurrentSessionActivity(session);
+        if (!mActivity.isVisible() || session == mActivity.getCurrentSession()) return;
+
+        String toastText = formatOscNotificationToast(session, title, body);
+        if (toastText != null) {
+            mActivity.showToast(toastText, true);
+        }
+    }
+
+    private String formatOscNotificationToast(TerminalSession session, String title, String body) {
+        TermuxService service = mActivity.getTermuxService();
+        if (service == null || session == null) return null;
+        int index = service.getIndexOfSession(session);
+        if (index < 0) return null;
+
+        boolean hasTitle = !TextUtils.isEmpty(title);
+        boolean hasBody = !TextUtils.isEmpty(body);
+        if (!hasTitle && !hasBody) return null;
+
+        StringBuilder sb = new StringBuilder("[").append(index + 1).append("] ");
+        if (hasTitle && hasBody) {
+            if (title.equals(body)) {
+                sb.append(body);
+            } else {
+                sb.append(title).append(": ").append(body);
+            }
+        } else if (hasBody) {
+            if (!TextUtils.isEmpty(session.mSessionName)) {
+                sb.append(session.mSessionName).append(": ");
+            }
+            sb.append(body);
+        } else {
+            sb.append(title);
+        }
+        return sb.toString();
     }
 
     @Override
@@ -294,25 +324,13 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
     public void setCurrentSession(TerminalSession session) {
         if (session == null) return;
 
-        if (mActivity.getTerminalView().attachSession(session)) {
-            // notify about switched session if not already displaying the session
-            notifyOfSessionChange();
-        }
+        mActivity.getTerminalView().attachSession(session);
 
         // We call the following even when the session is already being displayed since config may
         // be stale, like current session not selected or scrolled to.
         checkAndScrollToSession(session);
         updateBackgroundColor();
         com.termux.app.terminal.io.TermuxTerminalExtraKeys.syncScrollKeyState(mActivity);
-    }
-
-    void notifyOfSessionChange() {
-        if (!mActivity.isVisible()) return;
-
-        if (!mActivity.getProperties().areTerminalSessionChangeToastsDisabled()) {
-            TerminalSession session = mActivity.getCurrentSession();
-            mActivity.showToast(toToastTitle(session), false);
-        }
     }
 
     public void switchToSession(boolean forward) {
