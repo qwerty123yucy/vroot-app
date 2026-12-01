@@ -19,7 +19,7 @@ Effective date / 生效日期: 2026-11-29
 - **`POST_NOTIFICATIONS`**: Displays the ongoing session notification and optional local crash report notifications on Android 13+.
 - **`WAKE_LOCK`**: Optionally prevents CPU sleep when explicitly enabled from the session notification.
 - **`VIBRATE`**: Optional haptic feedback for terminal bell events.
-- **`SYSTEM_ALERT_WINDOW` (optional, disabled by default)**: Used only if you explicitly enable the background floating quick-return icon in Settings.
+- **`SYSTEM_ALERT_WINDOW` (optional, disabled by default)**: Used only if you explicitly enable the floating vroot icon in Settings.
 
 vroot does **not** request legacy external storage permissions (`READ_EXTERNAL_STORAGE`, `WRITE_EXTERNAL_STORAGE`, `MANAGE_EXTERNAL_STORAGE`) or `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`. Importing or exporting files uses Android's Storage Access Framework (`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`) and `DocumentsProvider`.
 
@@ -44,7 +44,7 @@ Questions or issues: https://github.com/qwerty123yucy/vroot-app/issues
 - **`POST_NOTIFICATIONS`**：在 Android 13+ 上显示前台会话通知与可选的本地崩溃诊断通知。
 - **`WAKE_LOCK`**：仅在用户从通知栏手动开启唤醒锁时防止 CPU 休眠。
 - **`VIBRATE`**：用于可选的终端响铃触觉反馈。
-- **`SYSTEM_ALERT_WINDOW`（可选，默认关闭）**：仅当您在设置页主动开启后台悬浮快速返回图标时使用。
+- **`SYSTEM_ALERT_WINDOW`（可选，默认关闭）**：仅当您在设置页主动开启悬浮图标时使用。
 
 vroot **不申请**旧版外部存储权限（`READ_EXTERNAL_STORAGE`、`WRITE_EXTERNAL_STORAGE`、`MANAGE_EXTERNAL_STORAGE`）及受限权限 `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`。文件导入与导出均通过系统标准存储访问框架（`ACTION_OPEN_DOCUMENT` / `ACTION_CREATE_DOCUMENT`）与 `DocumentsProvider` 完成。
 

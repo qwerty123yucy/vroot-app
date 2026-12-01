@@ -20,6 +20,7 @@ public abstract class TerminalTestCase extends TestCase {
 		final ByteArrayOutputStream baos = new ByteArrayOutputStream();
 		public final List<ChangedTitle> titleChanges = new ArrayList<>();
 		public final List<String> clipboardPuts = new ArrayList<>();
+		public final List<OscNotification> notifications = new ArrayList<>();
 		public int bellsRung = 0;
 		public int colorsChanged = 0;
 
@@ -56,6 +57,38 @@ public abstract class TerminalTestCase extends TestCase {
 		@Override
 		public void onColorsChanged() {
 			colorsChanged++;
+		}
+
+		@Override
+		public void onOscNotification(String title, String body) {
+			notifications.add(new OscNotification(title, body));
+		}
+	}
+
+	public static final class OscNotification {
+		public final String title;
+		public final String body;
+
+		public OscNotification(String title, String body) {
+			this.title = title;
+			this.body = body;
+		}
+
+		@Override
+		public boolean equals(Object o) {
+			if (!(o instanceof OscNotification)) return false;
+			OscNotification other = (OscNotification) o;
+			return Objects.equals(title, other.title) && Objects.equals(body, other.body);
+		}
+
+		@Override
+		public int hashCode() {
+			return Objects.hash(title, body);
+		}
+
+		@Override
+		public String toString() {
+			return "OscNotification[title=" + title + ", body=" + body + "]";
 		}
 	}
 

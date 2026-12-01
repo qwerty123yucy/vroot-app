@@ -20,7 +20,7 @@ Two branches and release variants are maintained:
 
 #### 1.1 Reused & Customized from `termux-app`
 1. **Terminal Emulator & View Engine (`terminal-emulator`, `terminal-view`)**:
-   - VT100/xterm escape parser, transcript ring buffer, JNI PTY allocation (`libtermux.so`, rebuilt with 16 KB ELF segment alignment), touch text selection, pinch-to-zoom, OSC 8 hyperlinks, and multi-line URL detection.
+   - VT100/xterm escape parser, transcript ring buffer, JNI PTY allocation (`libtermux.so`, rebuilt with 16 KB ELF segment alignment), touch text selection, pinch-to-zoom, OSC 8 hyperlinks, OSC 9 / 777 notifications, and multi-line URL detection.
    - **Custom terminal enhancements included**: DECSET 2026 synchronized output, document-row-anchored sub-pixel scrolling via `OverScroller`, `soft-keyboard-pan-main-screen` (avoids spurious PTY `SIGWINCH` reflows on IME toggle), pixel-aligned `CustomGlyphRenderer` (Box Drawing, Block Elements, Braille, Powerline), and an embedded `JetBrainsMonoNL` + `NotoSansSymbols2` + `SymbolsNerdFontMono` font fallback chain.
 2. **Session Host & Configuration Shell (`app`, `termux-shared`)**:
    - `TermuxActivity` left session drawer, `TermuxService` foreground session lifecycle and wakelock controls, dual-row `ExtraKeysView` (including a `SCROLL` mode key), `termux.properties` / `colors.properties` styling support, `DocumentsProvider` (`com.vroot.app.documents`) for Android's system Files app, and `ReportActivity` Markdown diagnostics.
@@ -33,7 +33,7 @@ Two branches and release variants are maintained:
 | **Userland & Bootstrap** | Ships ~`30 MB` Bionic `$PREFIX` bootstrap (`libtermux-bootstrap.so`); packages must be cross-patched for Bionic libc and hardcoded `/data/data/com.termux` paths. | **Zero Bionic bootstrap**: runs unmodified upstream `AArch64` glibc distributions (e.g. standard Debian `apt`/`dpkg` packages) directly at virtual `/`. |
 | **Package Identity & Plugins** | `com.termux` with `sharedUserId="com.termux"` and cross-app `Termux:API` / `Boot` / `Float` / `Styling` / `Tasker` / `Widget` plugin couplings. | Independent `com.vroot.app`, no `sharedUserId`, dead plugin code/XMLs removed; installs and runs alongside `com.termux` without conflict. |
 | **Permissions & Non-SDK APIs** | Requests storage / battery-whitelist / package-install permissions and bundles `org.lsposed.hiddenapibypass` + `SELinux` reflection. | Strips `hiddenapibypass` and all hidden `SELinux`/`ApplicationInfo` reflections (reads `/proc/self/attr/current`); requests **zero** storage permissions (SAF FIFO streaming) and **zero** `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`. |
-| **Android 15/16 UX & Additions** | Legacy `onBackPressed()` and pre-API-35 window insets. | Android 16 `OnBackInvokedDispatcher` Predictive Back, Edge-to-Edge `WindowInsets` across all activities, live drawer process inspection (`debian · bash`, `rescue · sh`), offline HTML help, and an optional 31dp background floating quick-return icon. |
+| **Android 15/16 UX & Additions** | Legacy `onBackPressed()` and pre-API-35 window insets. | Android 16 `OnBackInvokedDispatcher` Predictive Back, Edge-to-Edge `WindowInsets` across all activities, live drawer process inspection (`debian · bash`, `rescue · sh`), offline HTML help, and an optional 31dp floating session-activity & quick-return icon (long-press to drag). |
 
 ### 2. Quick Start & Container Management
 
@@ -84,7 +84,7 @@ bash scripts/build_seed_debian.sh
 
 #### 1.1 复用并增强自 `termux-app` 的部分
 1. **终端模拟器与视图渲染层（`terminal-emulator`、`terminal-view`）**：
-   - 保留 VT100/xterm 转义序列解析、回滚缓冲区、PTY JNI 分配（`libtermux.so`，已按 16 KB ELF 段对齐编译）、触摸选词、双指缩放、OSC 8 超链接与跨行 URL 点击识别。
+   - 保留 VT100/xterm 转义序列解析、回滚缓冲区、PTY JNI 分配（`libtermux.so`，已按 16 KB ELF 段对齐编译）、触摸选词、双指缩放、OSC 8 超链接、OSC 9 / 777 通知与跨行 URL 点击识别。
    - **包含的定制终端增强**：DECSET 2026 同步输出支持、基于文档行锚定的 `OverScroller` 亚像素平滑滚动、软键盘弹出主屏平移不触发多余 `SIGWINCH` 重排（`soft-keyboard-pan-main-screen`）、像素对齐自绘符号渲染器 `CustomGlyphRenderer`（Box Drawing / Block / Braille / Powerline），以及内置 `JetBrainsMonoNL` + `NotoSansSymbols2` + `SymbolsNerdFontMono` 字体回退链。
 2. **会话宿主与配置外壳（`app`、`termux-shared`）**：
    - 保留 `TermuxActivity` 左侧会话抽屉、`TermuxService` 前台会话保活与唤醒锁控制、双行扩展按键栏 `ExtraKeysView`（含 `SCROLL` `⇳` 滚动模式键）、`termux.properties` / `colors.properties` 样式配置、`DocumentsProvider`（`com.vroot.app.documents`）系统「文件」应用集成，以及 `ReportActivity` Markdown 诊断报告页。
@@ -97,7 +97,7 @@ bash scripts/build_seed_debian.sh
 | **用户态环境与引导包** | 内置约 `30 MB` Android Bionic `$PREFIX` 引导包（`libtermux-bootstrap.so`），软件包需针对 Bionic libc 与硬编码 `/data/data/com.termux` 路径专门打补丁编译。 | **完全移除 Bionic 引导包**：在虚拟 `/` 下直接运行未经修改的标准上游 `AArch64` glibc 发行版（直接使用官方 Debian `apt`/`dpkg` 仓库）。 |
 | **包名隔离与插件体系** | 使用 `com.termux` 与 `sharedUserId="com.termux"`，耦合 `Termux:API` / `Boot` / `Float` / `Styling` / `Tasker` / `Widget` 外部插件。 | 独立包名 `com.vroot.app`，移除 `sharedUserId` 及全部遗留插件类与 XML 资源，可与手机上已安装的 `com.termux` 无冲突并存。 |
 | **权限边界与非 SDK 接口** | 申请外部存储、电池白名单弹窗与安装包等权限，携带 `org.lsposed.hiddenapibypass` 及隐藏 `SELinux` 反射。 | 构建阶段剥离 `hiddenapibypass` 及全部隐藏反射（SELinux 上下文直接读取 `/proc/self/attr/current`）；**零**外部存储权限（SAF 流式管道导入）、**零** `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`。 |
-| **Android 15/16 交互与新增能力** | 传统 `onBackPressed()` 与旧版窗口边距处理。 | 接入 Android 16 `OnBackInvokedDispatcher` 预测性返回手势、全页面 Edge-to-Edge `WindowInsets` 适配、侧边栏实时进程名检测（`debian · bash`、`rescue · sh`）、内置离线文档页，以及可选的 31dp 后台悬浮快速返回图标。 |
+| **Android 15/16 交互与新增能力** | 传统 `onBackPressed()` 与旧版窗口边距处理。 | 接入 Android 16 `OnBackInvokedDispatcher` 预测性返回手势、全页面 Edge-to-Edge `WindowInsets` 适配、侧边栏实时进程名检测（`debian · bash`、`rescue · sh`）、内置离线文档页，以及可选的 31dp 悬浮后台会话动态与快速返回图标（长按拖动）。 |
 
 ### 2. 使用与容器管理
 

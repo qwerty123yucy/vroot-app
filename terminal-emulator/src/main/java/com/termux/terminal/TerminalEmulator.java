@@ -2178,6 +2178,9 @@ public final class TerminalEmulator {
             case 8: // OSC 8 ; params ; URI (ST|BEL) - Explicit hyperlinks.
                 setHyperlink(textParameter);
                 break;
+            case 9: // OSC 9 ; message (ST|BEL) - iTerm2 notification (excluding ConEmu numeric subcommands).
+                handleOsc9Notification(textParameter);
+                break;
             case 10: // Set foreground color.
             case 11: // Set background color.
             case 12: // Set cursor color.
@@ -2254,11 +2257,91 @@ public final class TerminalEmulator {
                 break;
             case 119: // Reset highlight color.
                 break;
+            case 777: // OSC 777 ; notify ; title ; body (ST|BEL) - urxvt / VTE / Ghostty notification.
+                handleOsc777Notification(textParameter);
+                break;
             default:
                 unknownParameter(value);
                 break;
         }
         finishSequence();
+    }
+
+    private static final int MAX_OSC_NOTIFICATION_CHARS = 200;
+
+    private void handleOsc9Notification(String textParameter) {
+        if (isConEmuOsc9Subcommand(textParameter)) return;
+        String body = sanitizeOscNotificationText(textParameter);
+        if (!body.isEmpty()) {
+            mSession.onOscNotification(null, body);
+        }
+    }
+
+    private void handleOsc777Notification(String textParameter) {
+        if (textParameter == null || !textParameter.startsWith("notify;")) return;
+        String rest = textParameter.substring(7);
+        int sep = rest.indexOf(';');
+        String title = sep >= 0 ? sanitizeOscNotificationText(rest.substring(0, sep)) : "";
+        String body = sep >= 0 ? sanitizeOscNotificationText(rest.substring(sep + 1)) : sanitizeOscNotificationText(rest);
+        if (title.isEmpty() && body.isEmpty()) return;
+        mSession.onOscNotification(title.isEmpty() ? null : title, body.isEmpty() ? null : body);
+    }
+
+    /**
+     * ConEmu / Windows Terminal share the OSC 9 namespace via numeric subcommands ({@code OSC 9;1}
+     * through {@code OSC 9;12}, e.g. {@code 9;4;st;pr} progress bars and {@code 9;9;cwd}). Any
+     * payload whose leading {@code ';'}-delimited token is non-empty ASCII digits is ignored.
+     */
+    static boolean isConEmuOsc9Subcommand(String payload) {
+        if (payload == null || payload.isEmpty()) return false;
+        int end = payload.indexOf(';');
+        if (end < 0) end = payload.length();
+        if (end == 0) return false;
+        for (int i = 0; i < end; i++) {
+            char c = payload.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    /**
+     * Strips C0/DEL/C1 control characters, collapses whitespace runs, trims outer spaces, and caps
+     * length without splitting UTF-16 surrogate pairs.
+     */
+    static String sanitizeOscNotificationText(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(Math.min(raw.length(), MAX_OSC_NOTIFICATION_CHARS + 16));
+        boolean prevSpace = true;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\n' || c == '\r' || c == '\t' || c == ' ') {
+                if (!prevSpace) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+                continue;
+            }
+            if (c < 0x20 || c == 0x7F || (c >= 0x80 && c <= 0x9F)) {
+                continue;
+            }
+            sb.append(c);
+            prevSpace = false;
+        }
+        if (sb.length() > 0 && sb.charAt(sb.length() - 1) == ' ') {
+            sb.setLength(sb.length() - 1);
+        }
+        if (sb.length() > MAX_OSC_NOTIFICATION_CHARS) {
+            int cut = MAX_OSC_NOTIFICATION_CHARS - 1;
+            if (cut > 0 && Character.isHighSurrogate(sb.charAt(cut - 1))) {
+                cut--;
+            }
+            sb.setLength(cut);
+            if (sb.length() > 0 && sb.charAt(sb.length() - 1) == ' ') {
+                sb.setLength(sb.length() - 1);
+            }
+            sb.append('\u2026');
+        }
+        return sb.toString();
     }
 
     /**
