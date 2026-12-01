@@ -30,8 +30,8 @@ android {
         applicationId "com.vroot.app"
         minSdkVersion 24
         targetSdkVersion 36
-        versionCode 107
-        versionName "0.3.2"
+        versionCode 108
+        versionName "0.3.3"
 
         if (appVersionName) versionName = appVersionName
         validateVersionName(versionName)
