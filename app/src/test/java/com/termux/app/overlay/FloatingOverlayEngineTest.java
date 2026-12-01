@@ -192,11 +192,11 @@ public class FloatingOverlayEngineTest extends TestCase {
     }
 
     public void testTopStatusBarDockingFixedPointStability() {
-        // Asymmetric margins: statusBar=114px, topMargin=12px (4dp@3x), bottomInset=48px, bottomMargin=36px (12dp@3x), icon=93px (31dp@3x)
+        // Asymmetric margins: statusBar=114px, topMargin=12px (4dp@3x), bottomInset=48px, bottomMargin=36px (12dp@3x), icon=84px (28dp@3x)
         FloatingOverlayEngine.SafeBounds bounds = FloatingOverlayEngine.computeSafeBounds(
-            1080, 2400, 0, 114, 0, 48, 93, 15, 12, 36);
+            1080, 2400, 0, 114, 0, 48, 84, 15, 12, 36);
         assertEquals("Top bound sits cleanly 4dp below status bar", 126, bounds.minY);
-        assertEquals(2400 - 48 - 36 - 93, bounds.maxY);
+        assertEquals(2400 - 48 - 36 - 84, bounds.maxY);
 
         // User drags to top-center (x = 500, y = 0) and releases
         FloatingOverlayEngine.FreeSettlement topSettle =

@@ -11,8 +11,8 @@
 `vroot-app` (`com.vroot.app`) is a standalone Android terminal and `AArch64` Linux container host targeting Android 14–16+ (`minSdkVersion=34`, `compileSdkVersion=36`, `targetSdkVersion=36`). Powered by the `ptrace`-free [vroot](https://github.com/qwerty123yucy/vroot) runtime, it runs standard `AArch64` Linux containers (such as Debian 13 `trixie`) inside the modern `untrusted_app` SELinux sandbox without API 28 `execve` exemptions, without Termux's Bionic `$PREFIX` bootstrap, and without `sharedUserId`, allowing it to coexist side by side with `com.termux` on the same device.
 
 Two branches and release variants are maintained:
-- **`main` (`v0.3.5`)**: Minimal standalone build (~`6.3 MiB` APK), bundling only a `1.3 MB` static `rescue` rootfs (`busybox`, `zstdcat`, `vroot-ctl`) for zero-permission streaming import of any custom `AArch64` Linux rootfs archive.
-- **`seed-debian` (`v0.3.5-seed-debian`)**: Self-contained build (~`30.1 MiB` APK), bundling a clean `23.8 MiB` **Debian 13 (`trixie`) ARM64** seed rootfs (`apt`, `dpkg`, `bash`, `ca-certificates`, `curl`, `nano`, `less`, `procps`, `netbase`) that streams directly into place on first launch.
+- **`main` (`v0.3.6`)**: Minimal standalone build (~`6.3 MiB` APK), bundling only a `1.3 MB` static `rescue` rootfs (`busybox`, `zstdcat`, `vroot-ctl`) for zero-permission streaming import of any custom `AArch64` Linux rootfs archive.
+- **`seed-debian` (`v0.3.6-seed-debian`)**: Self-contained build (~`30.1 MiB` APK), bundling a clean `23.8 MiB` **Debian 13 (`trixie`) ARM64** seed rootfs (`apt`, `dpkg`, `bash`, `ca-certificates`, `curl`, `nano`, `less`, `procps`, `netbase`) that streams directly into place on first launch.
 
 ### 1. Relationship with Termux: What Was Reused vs. What Changed
 
@@ -33,7 +33,7 @@ Two branches and release variants are maintained:
 | **Userland & Bootstrap** | Ships ~`30 MB` Bionic `$PREFIX` bootstrap (`libtermux-bootstrap.so`); packages must be cross-patched for Bionic libc and hardcoded `/data/data/com.termux` paths. | **Zero Bionic bootstrap**: runs unmodified upstream `AArch64` glibc distributions (e.g. standard Debian `apt`/`dpkg` packages) directly at virtual `/`. |
 | **Package Identity & Plugins** | `com.termux` with `sharedUserId="com.termux"` and cross-app `Termux:API` / `Boot` / `Float` / `Styling` / `Tasker` / `Widget` plugin couplings. | Independent `com.vroot.app`, no `sharedUserId`, dead plugin code/XMLs removed; installs and runs alongside `com.termux` without conflict. |
 | **Permissions & Non-SDK APIs** | Requests storage / battery-whitelist / package-install permissions and bundles `org.lsposed.hiddenapibypass` + `SELinux` reflection. | Strips `hiddenapibypass` and all hidden `SELinux`/`ApplicationInfo` reflections (reads `/proc/self/attr/current`); requests **zero** storage permissions (SAF FIFO streaming) and **zero** `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`. |
-| **Android 15/16 UX & Additions** | Legacy `onBackPressed()` and pre-API-35 window insets. | Android 16 `OnBackInvokedDispatcher` Predictive Back, Edge-to-Edge `WindowInsets` across all activities, live drawer process inspection (`debian · bash`, `rescue · sh`), offline HTML help, and an optional 31dp floating session-activity & quick-return icon (long-press to drag). |
+| **Android 15/16 UX & Additions** | Legacy `onBackPressed()` and pre-API-35 window insets. | Android 16 `OnBackInvokedDispatcher` Predictive Back, Edge-to-Edge `WindowInsets` across all activities, live drawer process inspection (`debian · bash`, `rescue · sh`), offline HTML help, and an optional 28dp floating session-activity & quick-return icon (long-press to drag). |
 
 ### 2. Quick Start & Container Management
 
@@ -75,8 +75,8 @@ bash scripts/build_seed_debian.sh
 `vroot-app`（`com.vroot.app`）是面向 Android 14–16+（`minSdkVersion=34`，`compileSdkVersion=36`，`targetSdkVersion=36`）的独立终端与 `AArch64` Linux 容器宿主应用。底层基于无 `ptrace` 的 [vroot](https://github.com/qwerty123yucy/vroot) 运行时，在标准现代 `untrusted_app` SELinux 沙盒内直接运行标准 `AArch64` Linux 容器（如 Debian 13 `trixie`），不依赖 API 28 执行权限豁免、不携带 Termux Bionic `$PREFIX` 引导包、不声明 `sharedUserId`，可与现有 `com.termux` 在同一台设备上并存运行。
 
 仓库维护两个分支与对应的发行版本：
-- **`main` 分支（`v0.3.5`）**：纯净轻量版（APK 约 `6.3 MiB`），仅内置 `1.3 MB` 静态 `rescue` 救援环境（`busybox`、`zstdcat`、`vroot-ctl`），可通过系统文件选择器零存储权限流式导入任意 `AArch64` Linux 根文件系统归档。
-- **`seed-debian` 分支（`v0.3.5-seed-debian`）**：整合种子环境版（APK 约 `30.1 MiB`），内置 `23.8 MiB` 精简版 **Debian 13 (`trixie`) ARM64** 根文件系统（含 `apt`、`dpkg`、`bash`、`ca-certificates`、`curl`、`nano`、`less`、`procps`、`netbase`），首次启动自动流式解包并直接进入 Debian 终端。
+- **`main` 分支（`v0.3.6`）**：纯净轻量版（APK 约 `6.3 MiB`），仅内置 `1.3 MB` 静态 `rescue` 救援环境（`busybox`、`zstdcat`、`vroot-ctl`），可通过系统文件选择器零存储权限流式导入任意 `AArch64` Linux 根文件系统归档。
+- **`seed-debian` 分支（`v0.3.6-seed-debian`）**：整合种子环境版（APK 约 `30.1 MiB`），内置 `23.8 MiB` 精简版 **Debian 13 (`trixie`) ARM64** 根文件系统（含 `apt`、`dpkg`、`bash`、`ca-certificates`、`curl`、`nano`、`less`、`procps`、`netbase`），首次启动自动流式解包并直接进入 Debian 终端。
 
 ### 1. 与 Termux 的关系：复用了什么，改写了什么
 
@@ -97,7 +97,7 @@ bash scripts/build_seed_debian.sh
 | **用户态环境与引导包** | 内置约 `30 MB` Android Bionic `$PREFIX` 引导包（`libtermux-bootstrap.so`），软件包需针对 Bionic libc 与硬编码 `/data/data/com.termux` 路径专门打补丁编译。 | **完全移除 Bionic 引导包**：在虚拟 `/` 下直接运行未经修改的标准上游 `AArch64` glibc 发行版（直接使用官方 Debian `apt`/`dpkg` 仓库）。 |
 | **包名隔离与插件体系** | 使用 `com.termux` 与 `sharedUserId="com.termux"`，耦合 `Termux:API` / `Boot` / `Float` / `Styling` / `Tasker` / `Widget` 外部插件。 | 独立包名 `com.vroot.app`，移除 `sharedUserId` 及全部遗留插件类与 XML 资源，可与手机上已安装的 `com.termux` 无冲突并存。 |
 | **权限边界与非 SDK 接口** | 申请外部存储、电池白名单弹窗与安装包等权限，携带 `org.lsposed.hiddenapibypass` 及隐藏 `SELinux` 反射。 | 构建阶段剥离 `hiddenapibypass` 及全部隐藏反射（SELinux 上下文直接读取 `/proc/self/attr/current`）；**零**外部存储权限（SAF 流式管道导入）、**零** `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`。 |
-| **Android 15/16 交互与新增能力** | 传统 `onBackPressed()` 与旧版窗口边距处理。 | 接入 Android 16 `OnBackInvokedDispatcher` 预测性返回手势、全页面 Edge-to-Edge `WindowInsets` 适配、侧边栏实时进程名检测（`debian · bash`、`rescue · sh`）、内置离线文档页，以及可选的 31dp 悬浮后台会话动态与快速返回图标（长按拖动）。 |
+| **Android 15/16 交互与新增能力** | 传统 `onBackPressed()` 与旧版窗口边距处理。 | 接入 Android 16 `OnBackInvokedDispatcher` 预测性返回手势、全页面 Edge-to-Edge `WindowInsets` 适配、侧边栏实时进程名检测（`debian · bash`、`rescue · sh`）、内置离线文档页，以及可选的 28dp 悬浮后台会话动态与快速返回图标（长按拖动）。 |
 
 ### 2. 使用与容器管理
 
