@@ -33,8 +33,8 @@ public final class TermuxFloatingIconView extends View {
         void onViewportReconfigured();
     }
 
-    /** 31dp total window (~28dp visual squircle body + 1.5dp ambient shadow padding). */
-    public static final float SIZE_DP = 31f;
+    /** 28dp borderless, shadowless squircle window. */
+    public static final float SIZE_DP = 28f;
     public static final float EDGE_MARGIN_DP = 5f;
     public static final float TOP_MARGIN_DP = 4f;
     public static final float BOTTOM_MARGIN_DP = 12f;
