@@ -5,7 +5,13 @@ import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Canvas;
+import android.media.AudioAttributes;
+import android.os.Build;
 import android.os.SystemClock;
+import android.os.VibrationAttributes;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.os.VibratorManager;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
@@ -23,6 +29,7 @@ public final class TermuxFloatingIconView extends View {
 
     public interface HostCallbacks {
         void onFloatingIconClicked();
+        void onDragStateChanged(boolean dragging);
         void onPositionUpdated(int x, int y);
         void onPositionSettled(int xPermille, int yPermille, int targetX, int targetY);
         void onRefreshDragBounds();
@@ -76,11 +83,55 @@ public final class TermuxFloatingIconView extends View {
         setLongClickable(true);
     }
 
+    private static final long DRAG_UNLOCK_VIBRATE_MS = 32L;
+
     private void onLongPressTimeoutReached() {
         mCallbacks.onRefreshDragBounds();
         if (mGestureController.onLongPressTimeout(mWindowX, mWindowY)) {
             mIconDrawable.setTouching(true);
-            performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            mCallbacks.onDragStateChanged(true);
+            triggerDragUnlockVibration();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void triggerDragUnlockVibration() {
+        try {
+            Context ctx = getContext().getApplicationContext();
+            Vibrator vibrator;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                VibratorManager vm = (VibratorManager) ctx.getSystemService(Context.VIBRATOR_MANAGER_SERVICE);
+                vibrator = vm != null ? vm.getDefaultVibrator() : null;
+            } else {
+                vibrator = (Vibrator) ctx.getSystemService(Context.VIBRATOR_SERVICE);
+            }
+            if (vibrator == null || !vibrator.hasVibrator()) {
+                performHapticFeedback(
+                    HapticFeedbackConstants.LONG_PRESS,
+                    HapticFeedbackConstants.FLAG_IGNORE_VIEW_SETTING);
+                return;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                vibrator.vibrate(
+                    VibrationEffect.createOneShot(DRAG_UNLOCK_VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE),
+                    VibrationAttributes.createForUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK));
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                vibrator.vibrate(
+                    VibrationEffect.createOneShot(DRAG_UNLOCK_VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE),
+                    new VibrationAttributes.Builder()
+                        .setUsage(VibrationAttributes.USAGE_HARDWARE_FEEDBACK)
+                        .build());
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(
+                    VibrationEffect.createOneShot(DRAG_UNLOCK_VIBRATE_MS, VibrationEffect.DEFAULT_AMPLITUDE),
+                    new AudioAttributes.Builder()
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                        .build());
+            } else {
+                vibrator.vibrate(DRAG_UNLOCK_VIBRATE_MS);
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -274,8 +325,12 @@ public final class TermuxFloatingIconView extends View {
         mActivePointerId = MotionEvent.INVALID_POINTER_ID;
         mIconDrawable.setTouching(false);
         FloatingOverlayEngine.ReleaseAction action = mGestureController.onCancel();
-        if (settleIfDragging && action == FloatingOverlayEngine.ReleaseAction.SETTLE_DRAG) {
-            settleFreePositionOnRelease();
+        if (action == FloatingOverlayEngine.ReleaseAction.SETTLE_DRAG) {
+            if (settleIfDragging) {
+                settleFreePositionOnRelease();
+            } else {
+                mCallbacks.onDragStateChanged(false);
+            }
         }
     }
 
@@ -288,13 +343,13 @@ public final class TermuxFloatingIconView extends View {
 
     private void settleFreePositionOnRelease() {
         if (mActiveDragBounds == null) {
+            mCallbacks.onDragStateChanged(false);
             return;
         }
         FloatingOverlayEngine.FreeSettlement settlement =
             FloatingOverlayEngine.settleFreePosition(mActiveDragBounds, mWindowX, mWindowY);
         mWindowX = settlement.targetX;
         mWindowY = settlement.targetY;
-        mCallbacks.onPositionUpdated(settlement.targetX, settlement.targetY);
         mCallbacks.onPositionSettled(
             settlement.xPermille, settlement.yPermille, settlement.targetX, settlement.targetY);
     }
