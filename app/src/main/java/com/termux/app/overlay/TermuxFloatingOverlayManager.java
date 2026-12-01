@@ -6,11 +6,10 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.res.Resources;
 import android.graphics.Insets;
 import android.graphics.PixelFormat;
-import android.graphics.Point;
 import android.graphics.Rect;
+import android.hardware.display.DisplayManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -18,11 +17,10 @@ import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.SparseLongArray;
-import android.view.Choreographer;
 import android.view.Display;
-import android.view.DisplayCutout;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
@@ -36,6 +34,7 @@ import com.termux.shared.logger.Logger;
 import com.termux.shared.packages.PermissionUtils;
 import com.termux.shared.settings.preferences.TermuxAppSharedPreferences;
 
+import java.lang.ref.WeakReference;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -61,16 +60,10 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
     private TermuxFloatingIconView mAttachedView;
     @Nullable
     private WindowManager.LayoutParams mLayoutParams;
-    private int mPendingWindowX = 0;
-    private int mPendingWindowY = 0;
-    private boolean mFrameUpdateScheduled = false;
+    @Nullable
+    private WeakReference<Activity> mResumedActivityRef;
     private boolean mScreenReceiverRegistered = false;
     private boolean mScreenInteractive = true;
-
-    private final Choreographer.FrameCallback mPositionFrameCallback = frameTimeNanos -> {
-        mFrameUpdateScheduled = false;
-        applyWindowLayoutOnMainThread(mPendingWindowX, mPendingWindowY, false);
-    };
 
     private final BroadcastReceiver mScreenStateReceiver = new BroadcastReceiver() {
         @Override
@@ -126,7 +119,7 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
     }
 
     /**
-     * Called on the main thread when a terminal session emits text, title, or bell output.
+     * Called on the main thread when a terminal session emits text, title, bell, or notification output.
      * Fast-exits in O(1) whenever the floating icon is not currently shown or the screen is off.
      */
     public void onSessionActivity(int oneBasedSessionNumber) {
@@ -202,14 +195,13 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
         }
     }
 
-    @SuppressWarnings("deprecation")
     private void attachOverlayIfNeededOnMainThread() {
         if (mAttachedView != null) return;
 
-        WindowManager wm = (WindowManager) mAppContext.getSystemService(Context.WINDOW_SERVICE);
+        WindowManager wm = mAppContext.getSystemService(WindowManager.class);
         if (wm == null) return;
 
-        PowerManager pm = (PowerManager) mAppContext.getSystemService(Context.POWER_SERVICE);
+        PowerManager pm = mAppContext.getSystemService(PowerManager.class);
         mScreenInteractive = pm == null || pm.isInteractive();
         registerScreenReceiverIfNeeded();
         mLastPulseMsBySession.clear();
@@ -227,13 +219,13 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
 
             @Override
             public void onPositionUpdated(int x, int y) {
-                scheduleWindowPositionOnMainThread(x, y);
+                applyWindowLayoutOnMainThread(x, y, false);
             }
 
             @Override
             public void onPositionSettled(int xPermille, int yPermille, int targetX, int targetY) {
-                cancelPendingFrameUpdate();
-                boolean rateChanged = applyHighRefreshRateFields(false);
+                boolean rateChanged = applyOverlayHighRefreshRateFields(false);
+                applyFocusedActivityHighRefreshRate(false);
                 applyWindowLayoutOnMainThread(targetX, targetY, rateChanged);
                 TermuxAppSharedPreferences prefs = TermuxAppSharedPreferences.build(mAppContext);
                 if (prefs != null) {
@@ -245,7 +237,7 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
             @Override
             public void onRefreshDragBounds() {
                 if (mAttachedView == null) return;
-                WindowManager curWm = (WindowManager) mAppContext.getSystemService(Context.WINDOW_SERVICE);
+                WindowManager curWm = mAppContext.getSystemService(WindowManager.class);
                 if (curWm != null) {
                     mAttachedView.beginDragSession(computeCurrentSafeBounds(curWm, mAttachedView));
                 }
@@ -258,21 +250,19 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
         });
 
         int sizePx = view.getIconSizePx();
-        int windowType = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
-            ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
-            : WindowManager.LayoutParams.TYPE_PHONE;
         int flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
             | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
             | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
 
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-            sizePx, sizePx, windowType, flags, PixelFormat.TRANSLUCENT);
+            sizePx, sizePx,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            flags,
+            PixelFormat.TRANSLUCENT);
         lp.gravity = Gravity.TOP | Gravity.LEFT;
         lp.alpha = 1.0f;
         lp.setTitle("VRootFloatingIcon");
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
-        }
+        lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
 
         FloatingOverlayEngine.SafeBounds bounds = computeCurrentSafeBounds(wm, view);
         TermuxAppSharedPreferences prefs = TermuxAppSharedPreferences.build(mAppContext);
@@ -281,8 +271,6 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
         FloatingOverlayEngine.Position pos = FloatingOverlayEngine.computePositionFromPermille(bounds, xPermille, yPermille);
         lp.x = pos.x;
         lp.y = pos.y;
-        mPendingWindowX = pos.x;
-        mPendingWindowY = pos.y;
         view.setWindowPosition(pos.x, pos.y);
         view.beginDragSession(bounds);
 
@@ -300,11 +288,11 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
     }
 
     private void detachOverlayOnMainThread() {
-        cancelPendingFrameUpdate();
+        applyFocusedActivityHighRefreshRate(false);
         unregisterScreenReceiverIfNeeded();
         mLastPulseMsBySession.clear();
         if (mAttachedView == null) return;
-        WindowManager wm = (WindowManager) mAppContext.getSystemService(Context.WINDOW_SERVICE);
+        WindowManager wm = mAppContext.getSystemService(WindowManager.class);
         if (wm != null) {
             try {
                 wm.removeViewImmediate(mAttachedView);
@@ -317,19 +305,13 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
         Logger.logDebug(LOG_TAG, "Detached floating vroot icon");
     }
 
-    private static final int RECEIVER_NOT_EXPORTED_FLAG = 0x4;
-
     private void registerScreenReceiverIfNeeded() {
         if (mScreenReceiverRegistered) return;
         IntentFilter filter = new IntentFilter();
         filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         try {
-            if (Build.VERSION.SDK_INT >= 33) {
-                mAppContext.registerReceiver(mScreenStateReceiver, filter, RECEIVER_NOT_EXPORTED_FLAG);
-            } else {
-                mAppContext.registerReceiver(mScreenStateReceiver, filter);
-            }
+            mAppContext.registerReceiver(mScreenStateReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
             mScreenReceiverRegistered = true;
         } catch (Exception e) {
             Logger.logWarn(LOG_TAG, "Failed to register screen state receiver: " + e.getMessage());
@@ -345,55 +327,44 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
         }
     }
 
-    private void cancelPendingFrameUpdate() {
-        if (mFrameUpdateScheduled) {
-            mFrameUpdateScheduled = false;
-            Choreographer.getInstance().removeFrameCallback(mPositionFrameCallback);
+    @Nullable
+    private Display.Mode resolvePeakSameResolutionMode() {
+        DisplayManager dm = mAppContext.getSystemService(DisplayManager.class);
+        Display display = dm != null ? dm.getDisplay(Display.DEFAULT_DISPLAY) : null;
+        if (display == null) return null;
+        Display.Mode active = display.getMode();
+        if (active == null) return null;
+        int activeW = active.getPhysicalWidth();
+        int activeH = active.getPhysicalHeight();
+        Display.Mode best = active;
+        for (Display.Mode m : display.getSupportedModes()) {
+            if (m.getPhysicalWidth() == activeW
+                && m.getPhysicalHeight() == activeH
+                && m.getRefreshRate() >= best.getRefreshRate()) {
+                best = m;
+            }
         }
+        return best;
     }
 
-    private void scheduleWindowPositionOnMainThread(int x, int y) {
-        if (mAttachedView == null || mLayoutParams == null) return;
-        mPendingWindowX = x;
-        mPendingWindowY = y;
-        if (!mFrameUpdateScheduled) {
-            mFrameUpdateScheduled = true;
-            Choreographer.getInstance().postFrameCallback(mPositionFrameCallback);
-        }
-    }
-
-    @SuppressWarnings("deprecation")
-    private boolean applyHighRefreshRateFields(boolean dragging) {
+    private boolean applyOverlayHighRefreshRateFields(boolean dragging) {
         if (mAttachedView == null || mLayoutParams == null) return false;
-        if (Build.VERSION.SDK_INT >= 35) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             mAttachedView.setRequestedFrameRate(dragging
                 ? View.REQUESTED_FRAME_RATE_CATEGORY_HIGH
                 : View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT);
         }
         int targetModeId = 0;
         float targetHz = 0f;
-        if (dragging && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            WindowManager wm = (WindowManager) mAppContext.getSystemService(Context.WINDOW_SERVICE);
-            Display display = wm != null ? wm.getDefaultDisplay() : null;
-            if (display != null) {
-                Display.Mode active = display.getMode();
-                if (active != null) {
-                    int activeW = active.getPhysicalWidth();
-                    int activeH = active.getPhysicalHeight();
-                    targetHz = active.getRefreshRate();
-                    for (Display.Mode m : display.getSupportedModes()) {
-                        if (m.getPhysicalWidth() == activeW
-                            && m.getPhysicalHeight() == activeH
-                            && m.getRefreshRate() >= targetHz) {
-                            targetHz = m.getRefreshRate();
-                            targetModeId = m.getModeId();
-                        }
-                    }
-                }
+        if (dragging) {
+            Display.Mode peak = resolvePeakSameResolutionMode();
+            if (peak != null) {
+                targetModeId = peak.getModeId();
+                targetHz = peak.getRefreshRate();
             }
         }
         boolean changed = false;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && mLayoutParams.preferredDisplayModeId != targetModeId) {
+        if (mLayoutParams.preferredDisplayModeId != targetModeId) {
             mLayoutParams.preferredDisplayModeId = targetModeId;
             changed = true;
         }
@@ -404,9 +375,35 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
         return changed;
     }
 
+    private void applyFocusedActivityHighRefreshRate(boolean dragging) {
+        Activity resumed = mResumedActivityRef != null ? mResumedActivityRef.get() : null;
+        if (resumed == null || resumed.isFinishing() || resumed.isDestroyed()) return;
+        Window window = resumed.getWindow();
+        if (window == null) return;
+        WindowManager.LayoutParams wlp = window.getAttributes();
+        if (wlp == null) return;
+
+        int targetModeId = 0;
+        float targetHz = 0f;
+        if (dragging) {
+            Display.Mode peak = resolvePeakSameResolutionMode();
+            if (peak != null) {
+                targetModeId = peak.getModeId();
+                targetHz = peak.getRefreshRate();
+            }
+        }
+        if (wlp.preferredDisplayModeId != targetModeId
+            || Math.abs(wlp.preferredRefreshRate - targetHz) > 0.01f) {
+            wlp.preferredDisplayModeId = targetModeId;
+            wlp.preferredRefreshRate = targetHz;
+            window.setAttributes(wlp);
+        }
+    }
+
     private void setDragHighRefreshRateOnMainThread(boolean dragging) {
+        applyFocusedActivityHighRefreshRate(dragging);
         if (mAttachedView == null || mLayoutParams == null) return;
-        if (applyHighRefreshRateFields(dragging)) {
+        if (applyOverlayHighRefreshRateFields(dragging)) {
             applyWindowLayoutOnMainThread(mLayoutParams.x, mLayoutParams.y, true);
         }
     }
@@ -416,7 +413,7 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
         if (!forceUpdate && mLayoutParams.x == x && mLayoutParams.y == y) return;
         mLayoutParams.x = x;
         mLayoutParams.y = y;
-        WindowManager wm = (WindowManager) mAppContext.getSystemService(Context.WINDOW_SERVICE);
+        WindowManager wm = mAppContext.getSystemService(WindowManager.class);
         if (wm == null) return;
         try {
             wm.updateViewLayout(mAttachedView, mLayoutParams);
@@ -427,10 +424,9 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
 
     private void recomputeAndApplyDockedBoundsOnMainThread() {
         if (mAttachedView == null || mLayoutParams == null) return;
-        WindowManager wm = (WindowManager) mAppContext.getSystemService(Context.WINDOW_SERVICE);
+        WindowManager wm = mAppContext.getSystemService(WindowManager.class);
         if (wm == null) return;
 
-        cancelPendingFrameUpdate();
         FloatingOverlayEngine.SafeBounds bounds = computeCurrentSafeBounds(wm, mAttachedView);
         mAttachedView.beginDragSession(bounds);
 
@@ -438,9 +434,8 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
             FloatingOverlayEngine.Position clamped = FloatingOverlayEngine.clampDragPosition(
                 bounds, mAttachedView.getWindowX(), mAttachedView.getWindowY());
             mAttachedView.setWindowPosition(clamped.x, clamped.y);
-            mPendingWindowX = clamped.x;
-            mPendingWindowY = clamped.y;
-            boolean rateChanged = applyHighRefreshRateFields(true);
+            applyFocusedActivityHighRefreshRate(true);
+            boolean rateChanged = applyOverlayHighRefreshRateFields(true);
             applyWindowLayoutOnMainThread(clamped.x, clamped.y, rateChanged);
             return;
         }
@@ -450,77 +445,27 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
         int yPermille = prefs != null ? prefs.getFloatingOverlayYPermille() : FloatingOverlayEngine.DEFAULT_Y_PERMILLE;
         FloatingOverlayEngine.Position restored = FloatingOverlayEngine.computePositionFromPermille(bounds, xPermille, yPermille);
         mAttachedView.setWindowPosition(restored.x, restored.y);
-        mPendingWindowX = restored.x;
-        mPendingWindowY = restored.y;
         applyWindowLayoutOnMainThread(restored.x, restored.y, false);
     }
 
     /**
-     * Computes safe bounds strictly from display-global metrics (full display size + system bars +
-     * physical {@link DisplayCutout}), completely independent of the floating window's own (x, y).
+     * Computes safe bounds strictly from display-global {@link WindowMetrics} (full display size +
+     * system bars + physical cutout), completely independent of the floating window's own (x, y).
      */
-    @SuppressWarnings("deprecation")
     private FloatingOverlayEngine.SafeBounds computeCurrentSafeBounds(@NonNull WindowManager wm,
                                                                       @NonNull TermuxFloatingIconView view) {
-        int width = 0;
-        int height = 0;
-        int insetLeft = 0;
-        int insetTop = 0;
-        int insetRight = 0;
-        int insetBottom = 0;
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                WindowMetrics maxMetrics = wm.getMaximumWindowMetrics();
-                Rect b = maxMetrics.getBounds();
-                width = b.width();
-                height = b.height();
-                Insets sysInsets = maxMetrics.getWindowInsets().getInsetsIgnoringVisibility(
-                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
-                insetLeft = Math.max(insetLeft, sysInsets.left);
-                insetTop = Math.max(insetTop, sysInsets.top);
-                insetRight = Math.max(insetRight, sysInsets.right);
-                insetBottom = Math.max(insetBottom, sysInsets.bottom);
-            } catch (Throwable ignored) {
-            }
-        }
-
-        Display display = wm.getDefaultDisplay();
-        if (display != null) {
-            if (width <= 0 || height <= 0) {
-                Point size = new Point();
-                display.getRealSize(size);
-                width = size.x;
-                height = size.y;
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                DisplayCutout cutout = display.getCutout();
-                if (cutout != null) {
-                    insetLeft = Math.max(insetLeft, cutout.getSafeInsetLeft());
-                    insetTop = Math.max(insetTop, cutout.getSafeInsetTop());
-                    insetRight = Math.max(insetRight, cutout.getSafeInsetRight());
-                    insetBottom = Math.max(insetBottom, cutout.getSafeInsetBottom());
-                }
-            }
-        }
-
-        if (width <= 0 || height <= 0) {
-            width = mAppContext.getResources().getDisplayMetrics().widthPixels;
-            height = mAppContext.getResources().getDisplayMetrics().heightPixels;
-        }
-
-        int statusBarResId = Resources.getSystem().getIdentifier("status_bar_height", "dimen", "android");
-        if (statusBarResId > 0) {
-            insetTop = Math.max(insetTop, Resources.getSystem().getDimensionPixelSize(statusBarResId));
-        }
+        WindowMetrics maxMetrics = wm.getMaximumWindowMetrics();
+        Rect b = maxMetrics.getBounds();
+        Insets sysInsets = maxMetrics.getWindowInsets().getInsetsIgnoringVisibility(
+            WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
 
         float density = mAppContext.getResources().getDisplayMetrics().density;
         int edgeMarginPx = Math.round(TermuxFloatingIconView.EDGE_MARGIN_DP * density);
         int topMarginPx = Math.round(TermuxFloatingIconView.TOP_MARGIN_DP * density);
         int bottomMarginPx = Math.round(TermuxFloatingIconView.BOTTOM_MARGIN_DP * density);
         return FloatingOverlayEngine.computeSafeBounds(
-            width, height,
-            insetLeft, insetTop, insetRight, insetBottom,
+            b.width(), b.height(),
+            sysInsets.left, sysInsets.top, sysInsets.right, sysInsets.bottom,
             view.getIconSizePx(), edgeMarginPx, topMarginPx, bottomMarginPx
         );
     }
@@ -536,11 +481,20 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
 
     @Override
     public void onActivityResumed(@NonNull Activity activity) {
+        mResumedActivityRef = new WeakReference<>(activity);
         syncPreferenceAndPermission(activity);
+        if (mAttachedView != null && mAttachedView.isDragging()) {
+            applyFocusedActivityHighRefreshRate(true);
+        }
     }
 
     @Override
     public void onActivityPaused(@NonNull Activity activity) {
+        Activity cur = mResumedActivityRef != null ? mResumedActivityRef.get() : null;
+        if (cur == activity) {
+            applyFocusedActivityHighRefreshRate(false);
+            mResumedActivityRef = null;
+        }
     }
 
     @Override
@@ -548,10 +502,14 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
     }
 
     @Override
-    public void onActivitySaveInstanceState(@NonNull Activity activity, @NonNull Bundle outState) {
+    public void onActivitySaveInstanceState(@NonNull Activity activity, @Nullable Bundle outState) {
     }
 
     @Override
     public void onActivityDestroyed(@NonNull Activity activity) {
+        Activity cur = mResumedActivityRef != null ? mResumedActivityRef.get() : null;
+        if (cur == activity) {
+            mResumedActivityRef = null;
+        }
     }
 }
