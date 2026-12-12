@@ -1,0 +1,76 @@
+name: Build & Verify
+
+on:
+  push:
+    branches: [main, seed-debian, 'perf/**']
+  pull_request:
+    branches: [main, seed-debian]
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: '28.2.13676358'
+      BUILD_TOOLS_VERSION: '36.0.0'
+      BUNDLETOOL_VERSION: '1.18.1'
+    steps:
+      - name: Checkout vroot-app
+        uses: actions/checkout@v4
+        with:
+          path: vroot-app
+
+      - name: Resolve and checkout matching vroot runtime
+        env:
+          CANDIDATE_BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          PINNED_REF="$(grep -E '^vrootRef=' vroot-app/gradle.properties | cut -d= -f2- || true)"
+          for ref in "$CANDIDATE_BRANCH" "$PINNED_REF" "main"; do
+            [ -n "$ref" ] || continue
+            if git ls-remote --exit-code --heads --tags https://github.com/qwerty123yucy/vroot.git "$ref" >/dev/null 2>&1; then
+              echo "Checking out qwerty123yucy/vroot @ $ref"
+              git clone --depth=1 --branch "$ref" https://github.com/qwerty123yucy/vroot.git vroot
+              exit 0
+            fi
+          done
+          echo "ERROR: Could not resolve vroot ref" >&2
+          exit 1
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Install Android SDK 36 & NDK 28
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;${BUILD_TOOLS_VERSION}" \
+            "ndk;${NDK_VERSION}"
+
+      - name: Download bundletool
+        run: |
+          curl -fsSL -o /tmp/bundletool-all.jar \
+            "https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
+
+      - name: Run unit tests, build APK & AAB, and verify release invariants
+        working-directory: vroot-app
+        run: |
+          ./gradlew --no-daemon \
+            -PvrootDir="$GITHUB_WORKSPACE/vroot" \
+            -PbundletoolJar=/tmp/bundletool-all.jar \
+            -PrequireBundletool=true \
+            check verifyReleaseArtifacts
+
+      - name: Confirm clean git tree after build
+        working-directory: vroot-app
+        run: |
+          test -z "$(git status --short)"
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: vroot-app-dist
+          path: vroot-app/build/dist/*

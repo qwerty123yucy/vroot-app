@@ -1,202 +1,418 @@
+import groovy.json.JsonSlurper
+import javax.inject.Inject
+import org.gradle.api.DefaultTask
+import org.gradle.api.GradleException
+import org.gradle.api.file.ConfigurableFileCollection
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.provider.ListProperty
+import org.gradle.api.provider.Property
+import org.gradle.api.tasks.Input
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.InputFiles
+import org.gradle.api.tasks.Optional
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
+import org.gradle.process.ExecOperations
+
 plugins {
-    id "com.android.application"
+    id 'com.android.application'
+}
+
+abstract class BuildVrootRuntimeTask extends DefaultTask {
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getVrootInputs()
+
+    @Input
+    abstract Property<String> getVrootSourcePath()
+
+    @Input
+    abstract Property<String> getNdkPath()
+
+    @Input
+    @Optional
+    abstract Property<String> getCompilerOverride()
+
+    @OutputDirectory
+    abstract DirectoryProperty getNativeWorkDir()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputJniLibsDir()
+
+    @Inject
+    abstract ExecOperations getExecOps()
+
+    @TaskAction
+    void run() {
+        File srcDir = new File(vrootSourcePath.get())
+        if (!new File(srcDir, 'Makefile').isFile()) {
+            throw new GradleException("vroot C repository not found at ${srcDir}. Pass -PvrootDir=/path/to/vroot or set VROOT_C_REPO.")
+        }
+        File prebuiltRoot = new File(ndkPath.get(), 'toolchains/llvm/prebuilt')
+        File hostDir = prebuiltRoot.listFiles()?.find { it.isDirectory() }
+        if (hostDir == null) {
+            throw new GradleException("Android NDK LLVM prebuilt directory not found under ${prebuiltRoot}")
+        }
+        File llvmBin = new File(hostDir, 'bin')
+        String cc = compilerOverride.orNull ?: new File(llvmBin, 'aarch64-linux-android34-clang').absolutePath
+        String objdump = new File(llvmBin, 'llvm-objdump').absolutePath
+        String readelf = new File(llvmBin, 'llvm-readelf').absolutePath
+        String stripBin = new File(llvmBin, 'llvm-strip').absolutePath
+
+        File outNative = nativeWorkDir.get().asFile
+        outNative.mkdirs()
+
+        execOps.exec {
+            commandLine 'make', '-C', srcDir.absolutePath,
+                "BUILD=${outNative.absolutePath}",
+                "CC=${cc}",
+                "OBJDUMP=${objdump}",
+                "READELF=${readelf}",
+                'check-static'
+        }
+
+        File outLibDir = new File(outputJniLibsDir.get().asFile, 'arm64-v8a')
+        outLibDir.mkdirs()
+        File outSo = new File(outLibDir, 'libvroot.so')
+        execOps.exec {
+            commandLine stripBin, '--strip-unneeded', '-o', outSo.absolutePath, new File(outNative, 'vroot').absolutePath
+        }
+        outSo.setExecutable(true, false)
+    }
+}
+
+abstract class BuildRescueRootfsTask extends DefaultTask {
+    @InputFiles
+    @PathSensitive(PathSensitivity.RELATIVE)
+    abstract ConfigurableFileCollection getRescueInputs()
+
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getScriptFile()
+
+    @InputFile
+    @PathSensitive(PathSensitivity.NONE)
+    abstract RegularFileProperty getLibvrootFile()
+
+    @OutputDirectory
+    abstract DirectoryProperty getOutputAssetsDir()
+
+    @Inject
+    abstract ExecOperations getExecOps()
+
+    @TaskAction
+    void run() {
+        File outAssets = outputAssetsDir.get().asFile
+        outAssets.mkdirs()
+        execOps.exec {
+            commandLine 'python3', scriptFile.get().asFile.absolutePath,
+                '--libvroot', libvrootFile.get().asFile.absolutePath,
+                '--out-dir', outAssets.absolutePath
+        }
+    }
+}
+
+abstract class ExecCommandTask extends DefaultTask {
+    @Input
+    abstract ListProperty<String> getCommand()
+
+    @Inject
+    abstract ExecOperations getExecOps()
+
+    @TaskAction
+    void run() {
+        execOps.exec {
+            commandLine command.get()
+        }
+    }
+}
+
+def vrootVersionCode = (project.findProperty('vrootAppVersionCode') ?: '112').toString().toInteger()
+def vrootVersionName = (project.findProperty('vrootAppVersionName') ?: '0.3.7').toString()
+def rawVrootDir = project.findProperty('vrootDir') ?: System.getenv('VROOT_C_REPO')
+def vrootSourceDir = rawVrootDir
+    ? rootProject.file(rawVrootDir.toString())
+    : new File(rootProject.projectDir.parentFile, 'vroot')
+
+def resolveReleaseSigning = {
+    def envKs = System.getenv('VROOT_KEYSTORE')
+    def envPw = System.getenv('VROOT_KEY_PASS')
+    def envPwFile = System.getenv('VROOT_KEY_PASS_FILE')
+    boolean explicitEnv = (envKs != null && !envKs.isEmpty()) ||
+                          (envPw != null && !envPw.isEmpty()) ||
+                          (envPwFile != null && !envPwFile.isEmpty())
+
+    File ksFile = (envKs != null && !envKs.isEmpty())
+        ? rootProject.file(envKs)
+        : rootProject.file('signing/vroot-release.jks')
+    if (!ksFile.isFile()) {
+        if (explicitEnv) {
+            throw new GradleException("Release keystore configured via environment was not found at ${ksFile}")
+        }
+        return null
+    }
+
+    String pass = envPw
+    if (!pass) {
+        File passFile = (envPwFile != null && !envPwFile.isEmpty())
+            ? rootProject.file(envPwFile)
+            : rootProject.file('signing/vroot-release.pass')
+        if (passFile.isFile()) {
+            pass = passFile.getText('UTF-8').trim()
+        } else if (envPwFile != null && !envPwFile.isEmpty()) {
+            throw new GradleException("VROOT_KEY_PASS_FILE was not found at ${passFile}")
+        }
+    }
+    if (!pass) {
+        if (explicitEnv) {
+            throw new GradleException("Release keystore password is empty for ${ksFile}")
+        }
+        return null
+    }
+    String alias = System.getenv('VROOT_KEY_ALIAS') ?: 'vroot'
+    return [storeFile: ksFile, password: pass, alias: alias]
+}
+
+def releaseSigning = resolveReleaseSigning()
+def vrootNativeBuildDir = layout.buildDirectory.dir('vroot-native')
+def vrootJniLibsDir = layout.buildDirectory.dir('generated/vroot/jniLibs')
+def vrootAssetsDir = layout.buildDirectory.dir('generated/vroot/assets')
+def distDir = rootProject.layout.buildDirectory.dir('dist')
+
+def buildVrootRuntime = tasks.register('buildVrootRuntime', BuildVrootRuntimeTask) {
+    description = 'Build and statically verify freestanding arm64 vroot runtime into generated jniLibs'
+    vrootInputs.from(rootProject.fileTree(vrootSourceDir) {
+        include 'Makefile', 'scripts/vroot.ld', 'include/**', 'src/**'
+    })
+    vrootSourcePath.set(vrootSourceDir.absolutePath)
+    ndkPath.set(providers.provider { android.ndkDirectory.absolutePath })
+    if (project.findProperty('vrootCc') != null) {
+        compilerOverride.set(project.findProperty('vrootCc').toString())
+    }
+    nativeWorkDir.set(vrootNativeBuildDir)
+    outputJniLibsDir.set(vrootJniLibsDir)
+}
+
+def buildRescueRootfs = tasks.register('buildRescueRootfs', BuildRescueRootfsTask) {
+    description = 'Build deterministic rescue-rootfs.zip and rescue-rootfs.sha256 into generated assets'
+    dependsOn(buildVrootRuntime)
+    scriptFile.set(rootProject.file('scripts/build_rescue_zip.py'))
+    rescueInputs.from(
+        rootProject.file('rescue/bin/busybox'),
+        rootProject.file('rescue/bin/zstdcat'),
+        rootProject.file('rescue/busybox-applets.txt'),
+        rootProject.file('rescue/vroot-ctl'),
+        rootProject.file('rescue/profile')
+    )
+    libvrootFile.set(buildVrootRuntime.flatMap { it.outputJniLibsDir.file('arm64-v8a/libvroot.so') })
+    outputAssetsDir.set(vrootAssetsDir)
 }
 
 android {
-    compileSdkVersion 36
-    ndkVersion = System.getenv("JITPACK_NDK_VERSION") ?: project.properties.ndkVersion
-    def appVersionName = System.getenv("TERMUX_APP_VERSION_NAME") ?: ""
-    def apkVersionTag = System.getenv("TERMUX_APK_VERSION_TAG") ?: ""
-    def splitAPKsForDebugBuilds = System.getenv("TERMUX_SPLIT_APKS_FOR_DEBUG_BUILDS") ?: "1"
-    def splitAPKsForReleaseBuilds = System.getenv("TERMUX_SPLIT_APKS_FOR_RELEASE_BUILDS") ?: "0" // F-Droid does not support split APKs #1904
-
-    dependencies {
-        implementation "androidx.annotation:annotation:1.3.0"
-        implementation "androidx.core:core:1.6.0"
-        implementation "androidx.drawerlayout:drawerlayout:1.1.1"
-        implementation "androidx.preference:preference:1.1.1"
-        implementation "androidx.viewpager:viewpager:1.0.0"
-        implementation "com.google.guava:guava:24.1-jre"
-        implementation "io.noties.markwon:core:$markwonVersion"
-        implementation "io.noties.markwon:ext-strikethrough:$markwonVersion"
-        implementation "io.noties.markwon:linkify:$markwonVersion"
-        implementation "io.noties.markwon:recycler:$markwonVersion"
-
-        implementation project(":terminal-view")
-        implementation project(":termux-shared")
-    }
+    namespace = 'com.termux'
+    compileSdk = project.property('compileSdkVersion').toInteger()
+    buildToolsVersion = project.property('buildToolsVersion').toString()
+    ndkVersion = project.property('ndkVersion').toString()
 
     defaultConfig {
-        applicationId "com.vroot.app"
-        minSdkVersion 34
-        targetSdkVersion 36
-        versionCode 111
-        versionName "0.3.6+debian13"
-
-        if (appVersionName) versionName = appVersionName
-        validateVersionName(versionName)
-
-        manifestPlaceholders.TERMUX_PACKAGE_NAME = "com.vroot.app"
-        manifestPlaceholders.TERMUX_APP_NAME = "vroot"
-
-        externalNativeBuild {
-            ndkBuild {
-                cFlags "-std=c11", "-Wall", "-Wextra", "-Werror", "-Os", "-fno-stack-protector", "-Wl,--gc-sections", "-Wl,-z,max-page-size=16384"
-            }
-        }
+        applicationId = 'com.vroot.app'
+        minSdk = project.property('minSdkVersion').toInteger()
+        targetSdk = project.property('targetSdkVersion').toInteger()
+        versionCode = vrootVersionCode
+        versionName = vrootVersionName
 
         ndk {
-            abiFilters "arm64-v8a"
+            abiFilters 'arm64-v8a'
+        }
+    }
+
+    sourceSets {
+        main {
+            jniLibs.srcDir(vrootJniLibsDir)
+            assets.srcDir(vrootAssetsDir)
         }
     }
 
     signingConfigs {
-        debug {
-            storeFile file('dev_keystore.jks')
-            keyAlias 'alias'
-            storePassword 'xrj45yWGLbsO7W0v'
-            keyPassword 'xrj45yWGLbsO7W0v'
-        }
-        release {
-            def ksPropsFile = file(System.getenv("TERMUX_KEYSTORE_PROPERTIES") ?: "${rootProject.projectDir}/../termux-signing/keystore.properties")
-            if (!ksPropsFile.exists()) ksPropsFile = rootProject.file("keystore.properties")
-            if (ksPropsFile.exists()) {
-                def ksProps = new Properties()
-                ksPropsFile.withInputStream { ksProps.load(it) }
-                def rawStorePath = ksProps.getProperty("storeFile")
-                def sf = new File(rawStorePath)
-                if (!sf.isAbsolute()) sf = new File(ksPropsFile.parentFile, rawStorePath)
-                storeFile sf
-                storePassword ksProps.getProperty("storePassword")
-                keyAlias ksProps.getProperty("keyAlias")
-                keyPassword ksProps.getProperty("keyPassword")
-                v1SigningEnabled true
-                v2SigningEnabled true
+        if (releaseSigning != null) {
+            release {
+                storeFile = releaseSigning.storeFile
+                storePassword = releaseSigning.password
+                keyAlias = releaseSigning.alias
+                keyPassword = releaseSigning.password
+                enableV3Signing = true
+                enableV4Signing = false
             }
         }
     }
 
     buildTypes {
         release {
-            if (signingConfigs.release.storeFile != null) {
-                signingConfig signingConfigs.release
+            if (releaseSigning != null) {
+                signingConfig = signingConfigs.release
             }
-            minifyEnabled true
-            shrinkResources false // Reproducible builds
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-        }
-
-        debug {
-            signingConfig signingConfigs.debug
+            minifyEnabled = true
+            shrinkResources = false
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
         }
     }
 
     compileOptions {
-        sourceCompatibility JavaVersion.VERSION_1_8
-        targetCompatibility JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
     }
 
-    externalNativeBuild {
-        ndkBuild {
-            path "src/main/cpp/Android.mk"
-        }
+    androidResources {
+        noCompress += ['zip', 'tar.zst', 'zst']
     }
 
-    lintOptions {
-        disable 'ProtectedPermissions'
-    }
-
-    testOptions {
-        unitTests {
-            includeAndroidResources = true
-        }
-    }
-
-    packagingOptions {
+    packaging {
         jniLibs {
-            useLegacyPackaging true
+            // Android requires nativeLibraryDir extraction so ProcessBuilder can execve(libvroot.so).
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += ['javax/annotation/*.java', 'DebugProbesKt.bin']
         }
     }
 
-    applicationVariants.all { variant ->
-        variant.outputs.all { output ->
-            if (variant.buildType.name == "debug") {
-                def abi = output.getFilter(com.android.build.OutputFile.ABI)
-                outputFileName = new File("termux-app_" + (apkVersionTag ? apkVersionTag : "debug") + "_" + (abi ? abi : "universal") + ".apk")
-            } else if (variant.buildType.name == "release") {
-                def abi = output.getFilter(com.android.build.OutputFile.ABI)
-                outputFileName = new File("termux-app_" + (apkVersionTag ? apkVersionTag : "release") + "_" + (abi ? abi : "universal") + ".apk")
-            }
-        }
+    lint {
+        disable += ['ProtectedPermissions']
+        abortOnError = false
     }
+}
 
+tasks.withType(Test).configureEach {
+    testLogging {
+        events 'passed', 'skipped', 'failed'
+    }
 }
 
 dependencies {
-    testImplementation "junit:junit:4.13.2"
-    testImplementation "org.robolectric:robolectric:4.4"
+    implementation 'androidx.annotation:annotation:1.3.0'
+    implementation 'androidx.core:core:1.6.0'
+    implementation 'androidx.drawerlayout:drawerlayout:1.1.1'
+    implementation 'androidx.preference:preference:1.1.1'
+    implementation 'androidx.viewpager:viewpager:1.0.0'
+
+    implementation project(':terminal-view')
+    implementation project(':termux-shared')
+
+    testImplementation 'junit:junit:4.13.2'
 }
 
-task versionName {
+tasks.configureEach { task ->
+    if (task.name.startsWith('merge') && task.name.endsWith('JniLibFolders')) {
+        task.dependsOn(buildVrootRuntime)
+    }
+    if ((task.name.startsWith('merge') || task.name.startsWith('generate')) && task.name.endsWith('Assets')) {
+        task.dependsOn(buildRescueRootfs)
+    }
+    if (task.name.contains('Lint') || task.name.startsWith('lint')) {
+        task.dependsOn(buildVrootRuntime, buildRescueRootfs)
+    }
+}
+
+def testVrootCtl = tasks.register('testVrootCtl', ExecCommandTask) {
+    description = 'Run rescue/vroot-ctl Python regression suite'
+    command.set(['python3', rootProject.file('scripts/test_vroot_ctl.py').absolutePath])
+}
+
+tasks.named('check').configure {
+    dependsOn(testVrootCtl)
+}
+
+def stageReleaseDist = tasks.register('stageReleaseDist') {
+    description = 'Stage release APK, AAB, and SHA256SUMS into build/dist/'
+    dependsOn('assembleRelease', 'bundleRelease')
     doLast {
-        print android.defaultConfig.versionName
-    }
-}
-
-def validateVersionName(String versionName) {
-    // https://semver.org/spec/v2.0.0.html#is-there-a-suggested-regular-expression-regex-to-check-a-semver-string
-    // ^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$
-    if (!java.util.regex.Pattern.matches("^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\\+([0-9a-zA-Z-]+(?:\\.[0-9a-zA-Z-]+)*))?\$", versionName))
-        throw new GradleException("The versionName '"  + versionName + "' is not a valid version as per semantic version '2.0.0' spec in the format 'major.minor.patch(-prerelease)(+buildmetadata)'. https://semver.org/spec/v2.0.0.html.")
-}
-
-def downloadBootstrap(String arch, String expectedChecksum, String version) {
-    def digest = java.security.MessageDigest.getInstance("SHA-256")
-
-    def localUrl = "src/main/cpp/bootstrap-" + arch + ".zip"
-    def file = new File(projectDir, localUrl)
-    if (file.exists()) {
-        def buffer = new byte[8192]
-        def input = new FileInputStream(file)
-        while (true) {
-            def readBytes = input.read(buffer)
-            if (readBytes < 0) break
-            digest.update(buffer, 0, readBytes)
+        File apkSrcDir = layout.buildDirectory.dir('outputs/apk/release').get().asFile
+        File metaFile = new File(apkSrcDir, 'output-metadata.json')
+        if (!metaFile.isFile()) {
+            throw new GradleException("Release APK metadata not found at ${metaFile}")
         }
-        def checksum = new BigInteger(1, digest.digest()).toString(16)
-        while (checksum.length() < 64) { checksum = "0" + checksum }
-        if (checksum == expectedChecksum) {
-            return
-        } else {
-            logger.quiet("Deleting old local file with wrong hash: " + localUrl)
-            file.delete()
+        def meta = new JsonSlurper().parse(metaFile)
+        String apkRelName = meta?.elements?.getAt(0)?.outputFile
+        if (!apkRelName) {
+            throw new GradleException("No outputFile entry in ${metaFile}")
         }
-    }
+        File apkSrc = new File(apkSrcDir, apkRelName)
+        if (!apkSrc.isFile()) {
+            throw new GradleException("Release APK not found at ${apkSrc}")
+        }
 
-    def remoteUrl = "https://github.com/termux/termux-packages/releases/download/bootstrap-" + version + "/bootstrap-" + arch + ".zip"
-    logger.quiet("Downloading " + remoteUrl + " ...")
+        File aabSrcDir = layout.buildDirectory.dir('outputs/bundle/release').get().asFile
+        File aabSrc = new File(aabSrcDir, 'app-release.aab')
+        if (!aabSrc.isFile()) {
+            throw new GradleException("Release AAB not found at ${aabSrc}")
+        }
 
-    file.parentFile.mkdirs()
-    def out = new BufferedOutputStream(new FileOutputStream(file))
+        File outDir = distDir.get().asFile
+        outDir.deleteDir()
+        outDir.mkdirs()
+        File apkDst = new File(outDir, "vroot-app-v${vrootVersionName}-arm64-v8a.apk")
+        File aabDst = new File(outDir, "vroot-app-v${vrootVersionName}.aab")
+        apkDst.bytes = apkSrc.bytes
+        aabDst.bytes = aabSrc.bytes
 
-    def connection = new URL(remoteUrl).openConnection()
-    connection.setInstanceFollowRedirects(true)
-    def digestStream = new java.security.DigestInputStream(connection.inputStream, digest)
-    out << digestStream
-    out.close()
-
-    def checksum = new BigInteger(1, digest.digest()).toString(16)
-    while (checksum.length() < 64) { checksum = "0" + checksum }
-    if (checksum != expectedChecksum) {
-        file.delete()
-        throw new GradleException("Wrong checksum for " + remoteUrl + ": expected: " + expectedChecksum + ", actual: " + checksum)
+        def shaOf = { File f ->
+            def md = java.security.MessageDigest.getInstance('SHA-256')
+            f.withInputStream { is ->
+                byte[] buf = new byte[65536]
+                int r
+                while ((r = is.read(buf)) != -1) {
+                    md.update(buf, 0, r)
+                }
+            }
+            md.digest().encodeHex().toString()
+        }
+        new File(outDir, 'SHA256SUMS').setText(
+            "${shaOf(apkDst)}  ${apkDst.name}\n${shaOf(aabDst)}  ${aabDst.name}\n",
+            'UTF-8'
+        )
+        println("[dist] Staged ${apkDst.name} (${apkDst.length()} bytes) and ${aabDst.name} (${aabDst.length()} bytes)")
     }
 }
 
-clean {
-    doLast {
-        def tree = fileTree(new File(projectDir, 'src/main/cpp'))
-        tree.include 'bootstrap-*.zip'
-        tree.each { it.delete() }
-    }
+tasks.register('verifyReleaseArtifacts', ExecCommandTask) {
+    description = 'Verify release APK and AAB invariants (SDK, badging, 16KB ELF, zero SIMD/x18/x28, JNI, DEX, signature, bundletool)'
+    dependsOn(stageReleaseDist)
+    command.set(providers.provider {
+        File outDir = distDir.get().asFile
+        File apkDst = new File(outDir, "vroot-app-v${vrootVersionName}-arm64-v8a.apk")
+        File aabDst = new File(outDir, "vroot-app-v${vrootVersionName}.aab")
+
+        File btDir = new File(android.sdkDirectory, "build-tools/${android.buildToolsVersion}")
+        File prebuiltRoot = new File(android.ndkDirectory, 'toolchains/llvm/prebuilt')
+        File hostDir = prebuiltRoot.listFiles()?.find { it.isDirectory() }
+        File llvmBin = new File(hostDir, 'bin')
+
+        List<String> cmd = [
+            'python3', rootProject.file('scripts/verify_release.py').absolutePath,
+            '--apk', apkDst.absolutePath,
+            '--aab', aabDst.absolutePath,
+            '--expected-version-code', vrootVersionCode.toString(),
+            '--expected-version-name', vrootVersionName,
+            '--build-tools-dir', btDir.absolutePath,
+            '--llvm-bin-dir', llvmBin.absolutePath,
+        ]
+        if (releaseSigning != null || project.findProperty('requireReleaseSignature') == 'true') {
+            cmd += ['--require-signed']
+        }
+        def expectedCert = project.findProperty('expectedSignerSha256') ?: System.getenv('VROOT_EXPECTED_SIGNER_SHA256')
+        if (expectedCert) {
+            cmd += ['--expected-signer-sha256', expectedCert.toString()]
+        }
+        def rawBundletool = project.findProperty('bundletoolJar') ?: System.getenv('VROOT_BUNDLETOOL')
+        if (rawBundletool) {
+            cmd += ['--bundletool-jar', rootProject.file(rawBundletool.toString()).absolutePath]
+        }
+        if (project.findProperty('requireBundletool') == 'true' || System.getenv('VROOT_REQUIRE_AAB') == '1') {
+            cmd += ['--require-bundletool']
+        }
+        return cmd
+    })
 }

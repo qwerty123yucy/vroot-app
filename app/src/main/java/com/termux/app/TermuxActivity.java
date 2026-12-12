@@ -151,6 +151,9 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
 
     private DrawerLayout.DrawerListener mSessionsDrawerListener;
     private boolean mSessionsDrawerVisible = false;
+    private boolean mSessionTitlesStale = false;
+
+    private static boolean sLauncherShortcutsPublished = false;
 
     /**
      * The {@link TermuxActivity} broadcast receiver for various things like terminal style configuration changes.
@@ -401,7 +404,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     }
 
     private void registerLauncherShortcutsIfSupported() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return;
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1 || sLauncherShortcutsPublished) return;
         try {
             ShortcutManager sm = getSystemService(ShortcutManager.class);
             if (sm == null) return;
@@ -428,6 +431,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
             list.add(newSessionShortcut);
             list.add(rescueShortcut);
             sm.setDynamicShortcuts(list);
+            sLauncherShortcutsPublished = true;
         } catch (Exception e) {
             Logger.logWarn(LOG_TAG, "Failed to register launcher shortcuts: " + e.getMessage());
         }
@@ -907,11 +911,17 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
             if (mSessionsDrawerListener != null) {
                 drawer.removeDrawerListener(mSessionsDrawerListener);
             }
+            View leftDrawer = findViewById(R.id.left_drawer);
+            mSessionsDrawerVisible = leftDrawer != null && drawer.isDrawerVisible(leftDrawer);
+            if (mSessionsDrawerVisible) {
+                mTermuxSessionListViewController.startAutoRefresh();
+            }
             mSessionsDrawerListener = new DrawerLayout.SimpleDrawerListener() {
                 @Override
                 public void onDrawerSlide(@NonNull View drawerView, float slideOffset) {
                     if (slideOffset > 0f && !mSessionsDrawerVisible) {
                         mSessionsDrawerVisible = true;
+                        flushDeferredSessionTitles();
                         if (mTermuxSessionListViewController != null) {
                             mTermuxSessionListViewController.refreshProcessInfoNow();
                         }
@@ -926,6 +936,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
                 @Override
                 public void onDrawerOpened(@NonNull View drawerView) {
                     mSessionsDrawerVisible = true;
+                    flushDeferredSessionTitles();
                     if (mTermuxSessionListViewController != null) {
                         mTermuxSessionListViewController.startAutoRefresh();
                     }
@@ -1375,9 +1386,23 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     }
 
     public void termuxSessionListNotifyUpdated() {
+        mSessionTitlesStale = false;
         if (mTermuxSessionListViewController != null) {
             mTermuxSessionListViewController.notifyDataSetChanged();
         }
+    }
+
+    /** Title changes leave the row count intact, so the hidden drawer list can catch up when shown. */
+    public void termuxSessionListNotifyTitleChanged() {
+        if (mSessionsDrawerVisible) {
+            termuxSessionListNotifyUpdated();
+        } else {
+            mSessionTitlesStale = true;
+        }
+    }
+
+    private void flushDeferredSessionTitles() {
+        if (mSessionTitlesStale) termuxSessionListNotifyUpdated();
     }
 
     public boolean isVisible() {

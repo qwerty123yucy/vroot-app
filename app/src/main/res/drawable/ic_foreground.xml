@@ -4,9 +4,8 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
 
-    <!-- Keep in sync with non-adaptive ic_launcher.xml -->
     <path
-        android:fillColor="#FFFFFF"
+        android:fillColor="#5EEAD4"
         android:pathData="M34,38
                           h6
                           l12,16
@@ -17,7 +16,7 @@
         />
 
     <path
-        android:fillColor="#FFFFFF"
+        android:fillColor="#F0FDFA"
         android:pathData="M56,66
                           h18
                           v4
