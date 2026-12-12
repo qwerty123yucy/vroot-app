@@ -148,8 +148,7 @@ public class VRootContainerManagerTest {
             writeFile(new File(staleStage, "part"), "in-progress");
 
             // Use current JVM PID (guaranteed alive under /proc/<pid>)
-            String runtimeName = java.lang.management.ManagementFactory.getRuntimeMXBean().getName();
-            String selfPid = runtimeName.substring(0, runtimeName.indexOf('@'));
+            String selfPid = new File("/proc/self").getCanonicalFile().getName();
             writeFile(new File(lockDir, "pid"), selfPid + "\n");
 
             VRootContainerManager.recoverInterruptedDebianSwap(base);

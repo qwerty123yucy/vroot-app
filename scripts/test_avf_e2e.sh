@@ -4,9 +4,49 @@
 #   2. Standalone libvroot.so + rescue-rootfs.zip + FIFO streaming .tar.zst import + .l2s hardlinks
 set -euo pipefail
 
-REPO="/root/vroot-app"
-LIBVROOT="$REPO/build/libvroot.so"
-RESCUE_ZIP="$REPO/app/src/main/assets/rescue-rootfs.zip"
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+TMP_EXTRACT=""
+cleanup() {
+    if [ -n "$TMP_EXTRACT" ] && [ -d "$TMP_EXTRACT" ]; then
+        rm -rf "$TMP_EXTRACT"
+    fi
+}
+trap cleanup EXIT
+
+APK_PATH=""
+LIBVROOT="$REPO/app/build/generated/vroot/jniLibs/arm64-v8a/libvroot.so"
+RESCUE_ZIP="$REPO/app/build/generated/vroot/assets/rescue-rootfs.zip"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --apk)        APK_PATH="$2"; shift 2 ;;
+        --libvroot)   LIBVROOT="$2"; shift 2 ;;
+        --rescue-zip) RESCUE_ZIP="$2"; shift 2 ;;
+        *) echo "Usage: $0 [--apk <vroot-app.apk>] [--libvroot <path> --rescue-zip <path>]" >&2; exit 2 ;;
+    esac
+done
+
+if [ -n "$APK_PATH" ]; then
+    TMP_EXTRACT="$(mktemp -d /tmp/vroot-e2e-extract.XXXXXX)"
+    python3 -c '
+import os, sys, zipfile
+apk, out = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(apk, "r") as zf:
+    for src, dst in (("lib/arm64-v8a/libvroot.so", "libvroot.so"), ("assets/rescue-rootfs.zip", "rescue-rootfs.zip")):
+        p = os.path.join(out, dst)
+        with open(p, "wb") as f:
+            f.write(zf.read(src))
+        if dst.endswith(".so"):
+            os.chmod(p, 0o755)
+' "$APK_PATH" "$TMP_EXTRACT"
+    LIBVROOT="$TMP_EXTRACT/libvroot.so"
+    RESCUE_ZIP="$TMP_EXTRACT/rescue-rootfs.zip"
+fi
+
+if [ ! -f "$LIBVROOT" ] || [ ! -f "$RESCUE_ZIP" ]; then
+    echo "ERROR: Missing libvroot.so ($LIBVROOT) or rescue-rootfs.zip ($RESCUE_ZIP). Pass --apk <path> or build with Gradle first." >&2
+    exit 1
+fi
 
 if ! ssh -o ConnectTimeout=3 avf 'true' 2>/dev/null; then
     echo "ERROR: avf VM is not reachable via ssh avf" >&2

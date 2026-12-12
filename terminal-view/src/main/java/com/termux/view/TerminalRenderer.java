@@ -41,7 +41,8 @@ public final class TerminalRenderer {
     /** The {@link #mFontLineSpacing} + {@link #mFontAscent}. */
     final int mFontLineSpacingAndAscent;
 
-    private final float[] asciiMeasures = new float[127];
+    /** Widths measured with the regular paint; valid for this renderer's typeface and size only. */
+    private final GlyphWidthCache mGlyphWidths = new GlyphWidthCache();
 
     public TerminalRenderer(int textSize, Typeface typeface) {
         this(textSize, typeface, null, null, null);
@@ -65,12 +66,6 @@ public final class TerminalRenderer {
         mFontAscent = (int) Math.ceil(mTextPaint.ascent());
         mFontLineSpacingAndAscent = mFontLineSpacing + mFontAscent;
         mFontWidth = mTextPaint.measureText("X");
-
-        StringBuilder sb = new StringBuilder(" ");
-        for (int i = 0; i < asciiMeasures.length; i++) {
-            sb.setCharAt(0, (char) i);
-            asciiMeasures[i] = mTextPaint.measureText(sb, 0, 1);
-        }
     }
 
     /** Render the terminal to a canvas with at a specified row scroll, and an optional rectangular selection. */
@@ -154,8 +149,7 @@ public final class TerminalRenderer {
                     measuredCodePointWidth = mFontWidth;
                     fontWidthMismatch = false;
                 } else {
-                    measuredCodePointWidth = (codePoint < asciiMeasures.length) ? asciiMeasures[codePoint] : mTextPaint.measureText(line,
-                        currentCharIndex, charsForCodePoint);
+                    measuredCodePointWidth = measureCodePoint(line, currentCharIndex, charsForCodePoint, codePoint);
                     fontWidthMismatch = Math.abs(measuredCodePointWidth / mFontWidth - codePointWcWidth) > 0.01;
                 }
 
@@ -212,6 +206,15 @@ public final class TerminalRenderer {
         if (hasSubRowOffset) {
             canvas.restore();
         }
+    }
+
+    private float measureCodePoint(char[] line, int charIndex, int charCount, int codePoint) {
+        float width = mGlyphWidths.get(codePoint);
+        if (Float.isNaN(width)) {
+            width = mTextPaint.measureText(line, charIndex, charCount);
+            mGlyphWidths.put(codePoint, width);
+        }
+        return width;
     }
 
     private void drawTextRun(Canvas canvas, char[] text, int[] palette, float y, int startColumn, int runWidthColumns,

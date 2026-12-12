@@ -82,10 +82,7 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
      * Should be called when mActivity.onResume() is called
      */
     public void onResume() {
-        // Just initialize the mBellSoundPool and load the sound, otherwise bell might not run
-        // the first time bell key is pressed and play() is called, since sound may not be loaded
-        // quickly enough before the call to play(). https://stackoverflow.com/questions/35435625
-        getBellSoundPool();
+        preloadBellSoundIfBeep();
     }
 
     /**
@@ -109,6 +106,15 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
     public void onReload() {
         // Set terminal fonts and colors
         checkForFontAndColors();
+        preloadBellSoundIfBeep();
+    }
+
+    // Load the sound ahead of time, otherwise the first bell might not play since play() can run
+    // before the asynchronous load finishes. https://stackoverflow.com/questions/35435625
+    private void preloadBellSoundIfBeep() {
+        if (mActivity.getProperties().getBellBehaviour() == TermuxPropertyConstants.IVALUE_BELL_BEHAVIOUR_BEEP) {
+            getBellSoundPool();
+        }
     }
 
 
@@ -133,7 +139,7 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
         reportNonCurrentSessionActivity(updatedSession);
         if (!mActivity.isVisible()) return;
 
-        termuxSessionListNotifyUpdated();
+        mActivity.termuxSessionListNotifyTitleChanged();
     }
 
     @Override
