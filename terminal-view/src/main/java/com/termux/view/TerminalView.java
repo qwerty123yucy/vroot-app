@@ -150,6 +150,10 @@ public final class TerminalView extends View {
     private String[] mAutoFillHints = new String[0];
 
     private final boolean mAccessibilityEnabled;
+    /** Same 100 ms the framework uses to throttle recurring accessibility events (a hidden ViewConfiguration value). */
+    private static final long ACCESSIBILITY_UPDATE_INTERVAL_MS = 100L;
+    private final Runnable mAccessibilityUpdate = this::updateAccessibilityText;
+    private boolean mAccessibilityUpdatePending;
 
     private static final String LOG_TAG = "TerminalView";
 
@@ -597,7 +601,15 @@ public final class TerminalView extends View {
         syncViewportFromEmulator();
 
         invalidate();
-        if (mAccessibilityEnabled) setContentDescription(getText());
+        if (mAccessibilityEnabled && !mAccessibilityUpdatePending) {
+            mAccessibilityUpdatePending = true;
+            postDelayed(mAccessibilityUpdate, ACCESSIBILITY_UPDATE_INTERVAL_MS);
+        }
+    }
+
+    private void updateAccessibilityText() {
+        mAccessibilityUpdatePending = false;
+        if (mEmulator != null) setContentDescription(getText());
     }
 
     /** This must be called by the hosting activity in {@link Activity#onContextMenuClosed(Menu)}
