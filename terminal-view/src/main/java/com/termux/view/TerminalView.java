@@ -1839,6 +1839,8 @@ public final class TerminalView extends View {
 
     @Override
     protected void onDetachedFromWindow() {
+        removeCallbacks(mAccessibilityUpdate);
+        mAccessibilityUpdatePending = false;
         mScroller.forceFinished(true);
         if (mFlingMotionEvent != null) {
             mFlingMotionEvent.recycle();

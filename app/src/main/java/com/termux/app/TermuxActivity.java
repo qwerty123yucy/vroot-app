@@ -862,6 +862,11 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
             if (mSessionsDrawerListener != null) {
                 drawer.removeDrawerListener(mSessionsDrawerListener);
             }
+            View leftDrawer = findViewById(R.id.left_drawer);
+            mSessionsDrawerVisible = leftDrawer != null && drawer.isDrawerVisible(leftDrawer);
+            if (mSessionsDrawerVisible) {
+                mTermuxSessionListViewController.startAutoRefresh();
+            }
             mSessionsDrawerListener = new DrawerLayout.SimpleDrawerListener() {
                 @Override
                 public void onDrawerSlide(@NonNull View drawerView, float slideOffset) {
