@@ -1,6 +1,5 @@
 package com.termux.app.overlay;
 
-import android.animation.ValueAnimator;
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.Configuration;
@@ -13,7 +12,6 @@ import android.os.VibratorManager;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
-import android.view.animation.LinearInterpolator;
 
 import androidx.annotation.NonNull;
 
@@ -38,7 +36,7 @@ public final class TermuxFloatingIconView extends View {
     public static final float EDGE_MARGIN_DP = 5f;
     public static final float TOP_MARGIN_DP = 4f;
     public static final float BOTTOM_MARGIN_DP = 12f;
-    private static final long MIN_BREATH_FRAME_INTERVAL_MS = 33L;
+    private static final long BREATH_FRAME_INTERVAL_MS = 33L;
 
     private final TermuxAppIconDrawable mIconDrawable;
     private final HostCallbacks mCallbacks;
@@ -56,9 +54,9 @@ public final class TermuxFloatingIconView extends View {
     private int mActivePointerId = MotionEvent.INVALID_POINTER_ID;
     private final FloatingOverlayEngine.DragGestureController mGestureController =
         new FloatingOverlayEngine.DragGestureController();
-    private long mLastBreathDrawMs = 0L;
     private FloatingOverlayEngine.SafeBounds mActiveDragBounds;
-    private ValueAnimator mBreathAnimator;
+    private final Runnable mBreathStep = this::onBreathStep;
+    private boolean mBreathStepScheduled = false;
     private final Runnable mLongPressRunnable;
 
     public TermuxFloatingIconView(@NonNull Context context, @NonNull HostCallbacks callbacks) {
@@ -132,39 +130,28 @@ public final class TermuxFloatingIconView extends View {
         if (sessionNumber <= 0 || !isAttachedToWindow()) return;
         long now = SystemClock.uptimeMillis();
         mPulseController.onSessionActivity(sessionNumber, now);
-        ensureBreathAnimatorRunning();
+        if (!mBreathStepScheduled) {
+            mBreathStepScheduled = true;
+            postOnAnimation(mBreathStep);
+        }
     }
 
     public void stopBreathingImmediately() {
         mPulseController.reset();
-        cancelBreathAnimator();
+        removeCallbacks(mBreathStep);
+        mBreathStepScheduled = false;
         mIconDrawable.setPulseState(0, 0f);
     }
 
-    private void ensureBreathAnimatorRunning() {
-        if (mBreathAnimator != null && mBreathAnimator.isRunning()) {
+    private void onBreathStep() {
+        FloatingOverlayEngine.PulseFrame frame = mPulseController.sample(SystemClock.uptimeMillis());
+        if (!frame.active) {
+            mBreathStepScheduled = false;
+            mIconDrawable.setPulseState(0, 0f);
             return;
         }
-        mLastBreathDrawMs = 0L;
-        mBreathAnimator = ValueAnimator.ofFloat(0f, 1f);
-        mBreathAnimator.setDuration(FloatingOverlayEngine.BREATH_PERIOD_MS);
-        mBreathAnimator.setRepeatCount(ValueAnimator.INFINITE);
-        mBreathAnimator.setInterpolator(new LinearInterpolator());
-        mBreathAnimator.addUpdateListener(anim -> {
-            long now = SystemClock.uptimeMillis();
-            FloatingOverlayEngine.PulseFrame frame = mPulseController.sample(now);
-            if (!frame.active) {
-                mIconDrawable.setPulseState(0, 0f);
-                cancelBreathAnimator();
-                return;
-            }
-            if (now - mLastBreathDrawMs < MIN_BREATH_FRAME_INTERVAL_MS && frame.wave > 0.02f) {
-                return;
-            }
-            mLastBreathDrawMs = now;
-            mIconDrawable.setPulseState(frame.sessionNumber, frame.wave);
-        });
-        mBreathAnimator.start();
+        mIconDrawable.setPulseState(frame.sessionNumber, frame.wave);
+        postOnAnimationDelayed(mBreathStep, BREATH_FRAME_INTERVAL_MS);
     }
 
     @Override
@@ -323,12 +310,5 @@ public final class TermuxFloatingIconView extends View {
         mWindowY = settlement.targetY;
         mCallbacks.onPositionSettled(
             settlement.xPermille, settlement.yPermille, settlement.targetX, settlement.targetY);
-    }
-
-    private void cancelBreathAnimator() {
-        if (mBreathAnimator != null) {
-            mBreathAnimator.cancel();
-            mBreathAnimator = null;
-        }
     }
 }
