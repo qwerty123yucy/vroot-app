@@ -1,17 +1,8 @@
-# Add project specific ProGuard rules here.
-# By default, the flags in this file are appended to flags specified
-# in android-sdk/tools/proguard/proguard-android.txt
-# You can edit the include path and order by changing the proguardFiles
-# directive in build.gradle.
-#
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
-
+# Preserve readable stack traces and every vroot-app class (activities, preference
+# fragments, DocumentsProvider, JNI callbacks) while letting R8 strip unused
+# third-party library bytecode (Guava, Material, Kotlin stdlib, etc.).
 -dontobfuscate
-#-renamesourcefileattribute SourceFile
-#-keepattributes SourceFile,LineNumberTable
+-keep class com.termux.** { *; }
 
-# Temp fix for androidx.window:window:1.0.0-alpha09 imported by termux-shared
-# https://issuetracker.google.com/issues/189001730
-# https://android-review.googlesource.com/c/platform/frameworks/support/+/1757630
+# Keep androidx.window classes used by termux-shared ViewUtils.
 -keep class androidx.window.** { *; }

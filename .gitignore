@@ -1,7 +1,10 @@
 build/
+*/build/
+.gradle/
+.cxx/
+.externalNativeBuild/
+local.properties
 signing/
 *.apk
 *.aab
 *.tmp
-.gradle/
-local.properties
