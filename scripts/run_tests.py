@@ -113,6 +113,7 @@ def main():
         srcs += glob.glob(f"{REPO}/terminal-emulator/src/test/java/**/*.java", recursive=True)
         srcs += [
             f"{REPO}/terminal-view/src/test/java/com/termux/view/CustomGlyphRendererTest.java",
+            f"{REPO}/terminal-view/src/test/java/com/termux/view/GlyphWidthCacheTest.java",
             f"{REPO}/app/src/test/java/com/termux/app/overlay/FloatingOverlayEngineTest.java",
             f"{REPO}/app/src/test/java/com/termux/app/terminal/SessionProcessInspectorTest.java",
             f"{REPO}/app/src/test/java/com/termux/app/vroot/VRootContainerManagerTest.java",
@@ -134,6 +135,7 @@ def main():
             for p in sorted(glob.glob(f"{REPO}/terminal-emulator/src/test/java/**/*Test.java", recursive=True))
         ] + [
             "com.termux.view.CustomGlyphRendererTest",
+            "com.termux.view.GlyphWidthCacheTest",
             "com.termux.app.overlay.FloatingOverlayEngineTest",
             "com.termux.app.terminal.SessionProcessInspectorTest",
             "com.termux.app.vroot.VRootContainerManagerTest",
