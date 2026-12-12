@@ -11,7 +11,6 @@ import android.content.Intent;
 import android.content.pm.ServiceInfo;
 import android.content.res.Resources;
 import android.net.Uri;
-import android.net.wifi.WifiManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
@@ -64,7 +63,7 @@ import java.util.List;
  * In order to keep both terminal sessions and spawned processes (who may outlive the terminal sessions) alive as long
  * as wanted by the user this service is a foreground service, {@link Service#startForeground(int, Notification)}.
  * <p/>
- * Optionally may hold a wake and a wifi lock, in which case that is shown in the notification - see
+ * Optionally may hold a partial wake lock, in which case that is shown in the notification - see
  * {@link #buildNotification()}.
  */
 public final class TermuxService extends Service implements TermuxTask.TermuxTaskClient, TermuxSession.TermuxSessionClient {
@@ -129,9 +128,7 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
         }
     };
 
-    /** The wake lock and wifi lock are always acquired and released together. */
     private PowerManager.WakeLock mWakeLock;
-    private WifiManager.WifiLock mWifiLock;
 
     /** If the user has executed the {@link TERMUX_SERVICE#ACTION_STOP_SERVICE} intent. */
     boolean mWantsToStop = false;
@@ -324,54 +321,42 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
 
 
 
-    /** Process action to acquire Power and Wi-Fi WakeLocks. */
+    /** Process action to acquire the partial WakeLock. */
     @SuppressLint("WakelockTimeout")
     private void actionAcquireWakeLock() {
         if (mWakeLock != null) {
-            Logger.logDebug(LOG_TAG, "Ignoring acquiring WakeLocks since they are already held");
+            Logger.logDebug(LOG_TAG, "Ignoring acquiring WakeLock since it is already held");
             return;
         }
 
-        Logger.logDebug(LOG_TAG, "Acquiring WakeLocks");
+        Logger.logDebug(LOG_TAG, "Acquiring WakeLock");
 
         PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
         mWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, TermuxConstants.TERMUX_APP_NAME.toLowerCase() + ":service-wakelock");
         mWakeLock.acquire();
 
-        // http://tools.android.com/tech-docs/lint-in-studio-2-3#TOC-WifiManager-Leak
-        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
-        mWifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, TermuxConstants.TERMUX_APP_NAME.toLowerCase());
-        mWifiLock.acquire();
-
         updateNotification();
 
-        Logger.logDebug(LOG_TAG, "WakeLocks acquired successfully");
+        Logger.logDebug(LOG_TAG, "WakeLock acquired successfully");
 
     }
 
-    /** Process action to release Power and Wi-Fi WakeLocks. */
+    /** Process action to release the partial WakeLock. */
     private void actionReleaseWakeLock(boolean updateNotification) {
-        if (mWakeLock == null && mWifiLock == null) {
-            Logger.logDebug(LOG_TAG, "Ignoring releasing WakeLocks since none are already held");
+        if (mWakeLock == null) {
+            Logger.logDebug(LOG_TAG, "Ignoring releasing WakeLock since it is not held");
             return;
         }
 
-        Logger.logDebug(LOG_TAG, "Releasing WakeLocks");
+        Logger.logDebug(LOG_TAG, "Releasing WakeLock");
 
-        if (mWakeLock != null) {
-            mWakeLock.release();
-            mWakeLock = null;
-        }
-
-        if (mWifiLock != null) {
-            mWifiLock.release();
-            mWifiLock = null;
-        }
+        mWakeLock.release();
+        mWakeLock = null;
 
         if (updateNotification)
             updateNotification();
 
-        Logger.logDebug(LOG_TAG, "WakeLocks released successfully");
+        Logger.logDebug(LOG_TAG, "WakeLock released successfully");
     }
 
     /** Process {@link TERMUX_SERVICE#ACTION_SERVICE_EXECUTE} intent to execute a shell command in
@@ -779,7 +764,7 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
 
 
         // Set notification priority
-        // If holding a wake or wifi lock consider the notification of high priority since it's using power,
+        // If holding the wake lock consider the notification of high priority since it's using power,
         // otherwise use a low priority
         int priority = (wakeLockHeld) ? Notification.PRIORITY_HIGH : Notification.PRIORITY_LOW;
 
@@ -932,9 +917,11 @@ public final class TermuxService extends Service implements TermuxTask.TermuxTas
 
     public void onSessionOutputActivity(@Nullable TerminalSession session) {
         if (session == null || mWantsToStop) return;
+        TermuxFloatingOverlayManager overlay = TermuxFloatingOverlayManager.getInstance(this);
+        if (!overlay.wantsSessionActivity()) return;
         int idx = getIndexOfSession(session);
         if (idx >= 0) {
-            TermuxFloatingOverlayManager.getInstance(this).onSessionActivity(idx + 1);
+            overlay.onSessionActivity(idx + 1);
         }
     }
 
