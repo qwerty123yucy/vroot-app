@@ -118,13 +118,18 @@ public final class TermuxFloatingOverlayManager implements Application.ActivityL
             && PermissionUtils.checkDisplayOverOtherAppsPermission(context);
     }
 
+    /** Main thread only: whether {@link #onSessionActivity} would do anything right now. */
+    public boolean wantsSessionActivity() {
+        return mAttachedView != null && mScreenInteractive;
+    }
+
     /**
      * Called on the main thread when a terminal session emits text, title, bell, or notification output.
      * Fast-exits in O(1) whenever the floating icon is not currently shown or the screen is off.
      */
     public void onSessionActivity(int oneBasedSessionNumber) {
         TermuxFloatingIconView view = mAttachedView;
-        if (view == null || !mScreenInteractive || oneBasedSessionNumber <= 0) {
+        if (!wantsSessionActivity() || oneBasedSessionNumber <= 0) {
             return;
         }
         long now = SystemClock.uptimeMillis();
