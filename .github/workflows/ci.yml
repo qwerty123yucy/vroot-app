@@ -5,6 +5,7 @@ on:
     branches: [main, seed-debian, 'perf/**']
   pull_request:
     branches: [main, seed-debian]
+  workflow_dispatch:
 
 jobs:
   build-and-verify:
@@ -15,7 +16,7 @@ jobs:
       BUNDLETOOL_VERSION: '1.18.1'
     steps:
       - name: Checkout vroot-app
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: vroot-app
 
@@ -36,7 +37,7 @@ jobs:
           exit 1
 
       - name: Set up JDK 17
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
@@ -58,7 +59,7 @@ jobs:
       - name: Run unit tests, build APK & AAB, and verify release invariants
         working-directory: vroot-app
         run: |
-          ./gradlew --no-daemon \
+          ./gradlew --no-daemon --warning-mode all \
             -PvrootDir="$GITHUB_WORKSPACE/vroot" \
             -PbundletoolJar=/tmp/bundletool-all.jar \
             -PrequireBundletool=true \
@@ -70,7 +71,7 @@ jobs:
           test -z "$(git status --short)"
 
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vroot-app-dist
           path: vroot-app/build/dist/*
