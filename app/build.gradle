@@ -137,6 +137,24 @@ def vrootSourceDir = rawVrootDir
     ? rootProject.file(rawVrootDir.toString())
     : new File(rootProject.projectDir.parentFile, 'vroot')
 
+def seedDebianAssetsProp = project.findProperty('seedDebianAssetsDir')
+File seedDebianAssetsDir = seedDebianAssetsProp
+    ? rootProject.file(seedDebianAssetsProp.toString())
+    : (project.findProperty('withSeedDebian') == 'true'
+        ? rootProject.file('build/seed-debian/assets')
+        : null)
+boolean hasInTreeSeedAssets = rootProject.file('app/src/main/assets/debian-seed-arm64.tar.zst').isFile()
+if (seedDebianAssetsDir != null) {
+    if (!new File(seedDebianAssetsDir, 'debian-seed-arm64.tar.zst').isFile() ||
+        !new File(seedDebianAssetsDir, 'debian-seed-arm64.sha256').isFile()) {
+        throw new GradleException(
+            "Seed Debian assets not found under ${seedDebianAssetsDir}. Run `bash scripts/build_seed_debian.sh` first.")
+    }
+}
+if ((seedDebianAssetsDir != null || hasInTreeSeedAssets) && !vrootVersionName.contains('+debian')) {
+    vrootVersionName = "${vrootVersionName}+debian13"
+}
+
 def resolveReleaseSigning = {
     def envKs = System.getenv('VROOT_KEYSTORE')
     def envPw = System.getenv('VROOT_KEY_PASS')
@@ -233,6 +251,9 @@ android {
         main {
             jniLibs.srcDir(vrootJniLibsDir)
             assets.srcDir(vrootAssetsDir)
+            if (seedDebianAssetsDir != null) {
+                assets.srcDir(seedDebianAssetsDir)
+            }
         }
     }
 

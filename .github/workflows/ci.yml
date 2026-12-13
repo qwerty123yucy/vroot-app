@@ -24,15 +24,38 @@ jobs:
         env:
           CANDIDATE_BRANCH: ${{ github.head_ref || github.ref_name }}
         run: |
-          PINNED_REF="$(grep -E '^vrootRef=' vroot-app/gradle.properties | cut -d= -f2- || true)"
-          for ref in "$CANDIDATE_BRANCH" "$PINNED_REF" "main"; do
-            [ -n "$ref" ] || continue
-            if git ls-remote --exit-code --heads --tags https://github.com/qwerty123yucy/vroot.git "$ref" >/dev/null 2>&1; then
-              echo "Checking out qwerty123yucy/vroot @ $ref"
-              git clone --depth=1 --branch "$ref" https://github.com/qwerty123yucy/vroot.git vroot
+          PINNED_REF="$(grep -E '^vrootRef=' vroot-app/gradle.properties | cut -d= -f2- | tr -d '[:space:]' || true)"
+          try_checkout_vroot() {
+            local ref="$1"
+            [ -n "$ref" ] || return 1
+            rm -rf vroot
+            git init -q vroot
+            git -C vroot remote add origin https://github.com/qwerty123yucy/vroot.git
+            if git -C vroot fetch --depth=1 origin "$ref" >/dev/null 2>&1; then
+              git -C vroot checkout -q FETCH_HEAD
+              echo "Checked out qwerty123yucy/vroot @ $ref ($(git -C vroot rev-parse --short HEAD))"
+              return 0
+            fi
+            rm -rf vroot
+            return 1
+          }
+          if [ -n "$CANDIDATE_BRANCH" ] && [ "$CANDIDATE_BRANCH" != "main" ] && [ "$CANDIDATE_BRANCH" != "seed-debian" ]; then
+            if git ls-remote --exit-code --heads https://github.com/qwerty123yucy/vroot.git "$CANDIDATE_BRANCH" >/dev/null 2>&1; then
+              if try_checkout_vroot "$CANDIDATE_BRANCH"; then
+                exit 0
+              fi
+            fi
+          fi
+          if [ -n "$PINNED_REF" ]; then
+            if try_checkout_vroot "$PINNED_REF"; then
               exit 0
             fi
-          done
+            echo "ERROR: Configured vrootRef='$PINNED_REF' in gradle.properties does not exist in qwerty123yucy/vroot" >&2
+            exit 1
+          fi
+          if try_checkout_vroot "main"; then
+            exit 0
+          fi
           echo "ERROR: Could not resolve vroot ref" >&2
           exit 1
 

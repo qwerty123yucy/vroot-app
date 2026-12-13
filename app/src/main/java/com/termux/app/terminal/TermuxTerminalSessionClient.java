@@ -391,7 +391,7 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
             if (currentSession == null) {
                 workingDirectory = mActivity.getProperties().getDefaultWorkingDirectory();
             } else {
-                workingDirectory = currentSession.getCwd();
+                workingDirectory = resolveInheritedSessionCwd(currentSession);
             }
 
             TermuxSession newTermuxSession = service.createTermuxSession(null, null, null, workingDirectory, isFailSafe, sessionName);
@@ -415,12 +415,23 @@ public class TermuxTerminalSessionClient extends TermuxTerminalSessionClientBase
             return;
         }
         TerminalSession currentSession = mActivity.getCurrentSession();
-        String guestCwd = currentSession != null ? currentSession.getCwd() : null;
+        String guestCwd = resolveInheritedSessionCwd(currentSession);
         TermuxSession newTermuxSession = service.createVRootModeSession(mode, guestCwd, sessionName);
         if (newTermuxSession == null) return;
 
         setCurrentSession(newTermuxSession.getTerminalSession());
         mActivity.getDrawer().closeDrawers();
+    }
+
+    private static String resolveInheritedSessionCwd(TerminalSession session) {
+        if (session == null) {
+            return null;
+        }
+        String liveCwd = SessionProcessInspector.resolveSessionCwd(session.getPid());
+        if (liveCwd != null && !liveCwd.isEmpty()) {
+            return liveCwd;
+        }
+        return session.getCwd();
     }
 
     public void setCurrentStoredSession() {

@@ -132,6 +132,94 @@ def main():
         l2s_entries = os.listdir(os.path.join(containers, "debian", "rootfs", ".l2s"))
         assert l2s_entries == ["sibling-hardlink-blob"], f"expected sibling .l2s entry, got {l2s_entries}"
 
+        # 4b. stdin ("-") streaming import
+        tar_stdin = os.path.join(tmp, "stdin.tar.gz")
+        make_rootfs_tar_gz(tar_stdin, layout="flat", marker="STDIN_V3")
+        r = run_ctl(
+            containers,
+            ["import-stream", "stdin.tar.gz", "-"],
+            {"VROOT_STAGE_NAME": ".staging-import-stdin-3"},
+            stdin_bytes=open(tar_stdin, "rb").read(),
+        )
+        assert r.returncode == 0, f"stdin import-stream failed: {r.stderr.decode()}"
+        assert_host_l2s_unchanged(l2s_before, "stdin import-stream")
+        marker = open(os.path.join(containers, "debian", "rootfs", "etc", "test-marker")).read().strip()
+        assert marker == "STDIN_V3", f"unexpected stdin marker: {marker}"
+
+        # 4c. Truncated compressed archive stopping cleanly on a 512-byte tar boundary
+        #     after valid usr/, etc/, bin/sh MUST fail and preserve existing STDIN_V3 container
+        raw_tar_buf = io.BytesIO()
+        with tarfile.open(fileobj=raw_tar_buf, mode="w") as tf:
+            for dname in ("usr", "etc", "bin"):
+                ti = tarfile.TarInfo(dname)
+                ti.type = tarfile.DIRTYPE
+                ti.mode = 0o755
+                tf.addfile(ti)
+            for rel, body, mode in (
+                ("bin/sh", b"#!/bin/sh\n", 0o755),
+                ("etc/test-marker", b"TRUNCATED_BAD\n", 0o644),
+                ("usr/extra-payload", b"A" * 2048, 0o644),
+            ):
+                ti = tarfile.TarInfo(rel)
+                ti.size = len(body)
+                ti.mode = mode
+                tf.addfile(ti, io.BytesIO(body))
+        # Cut right before usr/extra-payload header (exact 512-byte tar boundary, no EOF blocks)
+        raw_bytes = raw_tar_buf.getvalue()
+        cut_offset = 512 * (3 + 1 + 1 + 1 + 1)  # 3 dir headers + 2 small files (header+block each)
+        assert cut_offset < len(raw_bytes) and cut_offset % 512 == 0
+        import zlib
+        comp = zlib.compressobj(level=1, method=zlib.DEFLATED, wbits=16 + zlib.MAX_WBITS)
+        truncated_gz = comp.compress(raw_bytes[:cut_offset]) + comp.flush(zlib.Z_SYNC_FLUSH)
+        trunc_path = os.path.join(tmp, "truncated.tar.gz")
+        with open(trunc_path, "wb") as f:
+            f.write(truncated_gz)
+        r = run_ctl(
+            containers,
+            ["import-stream", "truncated.tar.gz", trunc_path],
+            {"VROOT_STAGE_NAME": ".staging-import-trunc-4"},
+        )
+        assert r.returncode != 0, "expected truncated compressed archive on 512B boundary to fail"
+        marker = open(os.path.join(containers, "debian", "rootfs", "etc", "test-marker")).read().strip()
+        assert marker == "STDIN_V3", f"truncated archive clobbered existing debian container: {marker}"
+
+        # 4d. Incomplete SAF FIFO stream (missing VROOT_STREAM_DONE_FILE) on uncompressed .tar
+        #     MUST abort before replacing existing debian container
+        raw_uncomp_path = os.path.join(tmp, "partial.tar")
+        with open(raw_uncomp_path, "wb") as f:
+            f.write(raw_bytes[:cut_offset])
+        missing_done = os.path.join(tmp, "import-99.fifo.ok")
+        if os.path.exists(missing_done):
+            os.unlink(missing_done)
+        r = run_ctl(
+            containers,
+            ["import-stream", "partial.tar", raw_uncomp_path],
+            {
+                "VROOT_STAGE_NAME": ".staging-import-partial-5",
+                "VROOT_STREAM_DONE_FILE": missing_done,
+            },
+        )
+        assert r.returncode != 0, "expected missing VROOT_STREAM_DONE_FILE to abort import"
+        marker = open(os.path.join(containers, "debian", "rootfs", "etc", "test-marker")).read().strip()
+        assert marker == "STDIN_V3", f"incomplete SAF stream clobbered existing debian container: {marker}"
+
+        # When VROOT_STREAM_DONE_FILE is present, import succeeds and cleans up the marker
+        present_done = os.path.join(tmp, "import-100.fifo.ok")
+        with open(present_done, "w", encoding="utf-8") as f:
+            f.write("ok\n")
+        r = run_ctl(
+            containers,
+            ["import-stream", "flat.tar.gz", tar_flat],
+            {
+                "VROOT_STAGE_NAME": ".staging-import-done-6",
+                "VROOT_STREAM_DONE_FILE": present_done,
+            },
+        )
+        assert r.returncode == 0, f"import with valid VROOT_STREAM_DONE_FILE failed: {r.stderr.decode()}"
+        assert not os.path.exists(present_done), "VROOT_STREAM_DONE_FILE was not cleaned up"
+        marker = open(os.path.join(containers, "debian", "rootfs", "etc", "test-marker")).read().strip()
+        assert marker == "FLAT_V1", f"unexpected marker after done-file import: {marker}"
+
         # 5. Live lock blocks concurrent mutation; stale PID lock is reclaimed
         lock_dir = os.path.join(containers, ".vroot-ctl.lock")
         os.makedirs(lock_dir, exist_ok=True)
