@@ -225,6 +225,26 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     public static final String EXTRA_TRIGGER_RESCUE_SESSION = "com.vroot.app.extra.TRIGGER_RESCUE_SESSION";
     public static final String EXTRA_TRIGGER_NEW_SESSION = "com.vroot.app.extra.TRIGGER_NEW_SESSION";
 
+    private static final java.util.concurrent.atomic.AtomicBoolean sPendingConfirmedSeedReset =
+        new java.util.concurrent.atomic.AtomicBoolean(false);
+
+    /**
+     * Requests an in-process confirmed reset to the bundled seed Debian environment and brings
+     * {@link TermuxActivity} to the front. External Intents cannot trigger a container reset.
+     */
+    public static void requestConfirmedSeedDebianReset(@NonNull Activity fromActivity) {
+        sPendingConfirmedSeedReset.set(true);
+        try {
+            Intent intent = new Intent(fromActivity, TermuxActivity.class);
+            intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+            fromActivity.startActivity(intent);
+            fromActivity.finish();
+        } catch (RuntimeException e) {
+            sPendingConfirmedSeedReset.set(false);
+            throw e;
+        }
+    }
+
     private static final int REQUEST_IMPORT_ROOTFS_ARCHIVE = 4101;
     private static final int REQUEST_POST_NOTIFICATIONS = 4102;
     private static final int RECEIVER_NOT_EXPORTED_FLAG = 0x4;
@@ -232,6 +252,7 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     private Uri mPendingImportUri = null;
     private boolean mPendingRescueSession = false;
     private boolean mPendingNewSession = false;
+    private boolean mPendingSeedReset = false;
     private Object mBackCallbackToken = null;
 
     private static final String ARG_TERMINAL_TOOLBAR_TEXT_INPUT = "terminal_toolbar_text_input";
@@ -416,6 +437,14 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
     }
 
     private void consumePendingImportIntent(@Nullable Intent intent) {
+        if (sPendingConfirmedSeedReset.getAndSet(false)) {
+            if (mTermuxService != null && mTermuxTerminalSessionClient != null) {
+                triggerSeedDebianReset();
+            } else {
+                mPendingSeedReset = true;
+            }
+            return;
+        }
         if (intent == null) return;
         boolean fromHistory = (intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0;
 
@@ -596,11 +625,30 @@ public final class TermuxActivity extends Activity implements ServiceConnection 
             mTermuxSessionListViewController.refreshProcessInfoNow();
         }
 
+        if (mPendingSeedReset) {
+            mPendingSeedReset = false;
+            triggerSeedDebianReset();
+        }
         if (mPendingImportUri != null) {
             Uri pending = mPendingImportUri;
             mPendingImportUri = null;
             startRootfsImportFromUri(pending);
         }
+    }
+
+    private void triggerSeedDebianReset() {
+        if (VRootContainerManager.isContainerMutationRunning()) {
+            showToast("A container import or reset is already in progress", true);
+            return;
+        }
+        stopActiveDebianSessions();
+        getDrawer().closeDrawers();
+        TermuxInstaller.resetToSeedDebian(this, () -> {
+            if (mTermuxService == null || mTermuxTerminalSessionClient == null) return;
+            mTermuxTerminalSessionClient.addNewSession(false, null);
+            getDrawer().closeDrawers();
+            showToast("Built-in Debian 13 (arm64) installed", false);
+        });
     }
 
     @Override

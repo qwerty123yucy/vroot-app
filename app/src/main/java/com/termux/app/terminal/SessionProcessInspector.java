@@ -201,6 +201,57 @@ public final class SessionProcessInspector {
         return inspectSession(shellPid, new ScanCache(reader));
     }
 
+    /**
+     * Resolves the kernel working directory of a session's active foreground or inner container
+     * shell process, descending past outer {@code proot}/{@code vroot --kill-on-exit} supervisors.
+     */
+    @Nullable
+    public static String resolveSessionCwd(int shellPid) {
+        if (shellPid <= 0) return null;
+        return resolveSessionCwd(shellPid, SYSTEM_PROC_READER);
+    }
+
+    @Nullable
+    static String resolveSessionCwd(int shellPid, @NonNull ProcReader reader) {
+        if (shellPid <= 0) return null;
+        ScanCache cache = new ScanCache(reader);
+        ProcStat shellStat = cache.getStat(shellPid);
+        if (shellStat == null) {
+            return cache.getCwd(shellPid);
+        }
+
+        int targetPid = resolveForegroundPid(shellPid, shellStat, cache);
+        ProcStat targetStat = (targetPid == shellPid) ? shellStat : cache.getStat(targetPid);
+        if (targetStat == null) {
+            targetPid = shellPid;
+            targetStat = shellStat;
+        }
+
+        for (int depth = 0; depth < 3; depth++) {
+            List<String> args = cache.getArgs(targetPid);
+            String comm = nonEmpty(cache.getComm(targetPid), targetStat.comm);
+            if (!isProotProcess(comm, args)) {
+                break;
+            }
+            int childPid = findBestChildOf(targetPid, cache);
+            if (childPid <= 0) {
+                break;
+            }
+            ProcStat childStat = cache.getStat(childPid);
+            if (childStat == null) {
+                break;
+            }
+            targetPid = childPid;
+            targetStat = childStat;
+        }
+
+        String cwd = cache.getCwd(targetPid);
+        if (cwd != null && !cwd.isEmpty()) {
+            return cwd;
+        }
+        return (targetPid != shellPid) ? cache.getCwd(shellPid) : null;
+    }
+
     @Nullable
     private static SessionProcessInfo inspectSession(int shellPid, @NonNull ScanCache cache) {
         ProcStat shellStat = cache.getStat(shellPid);

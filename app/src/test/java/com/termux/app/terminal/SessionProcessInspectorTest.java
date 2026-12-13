@@ -410,4 +410,27 @@ public class SessionProcessInspectorTest {
         Assert.assertEquals("Build", m11.primaryText);
         Assert.assertEquals("exited (1)", m11.secondaryText);
     }
+
+    @Test
+    public void testResolveSessionCwdDescendsPastVrootSubreaper() {
+        String appFiles = "/data/user/0/com.vroot.app/files";
+        String debianRootfs = appFiles + "/containers/debian/rootfs";
+
+        // 1. --kill-on-exit outer subreaper (pid 500, tpgid=501) -> guest bash (pid 501) in /var/log
+        FakeProcReader fgShellReader = new FakeProcReader()
+            .add(500, "libvroot.so", 'S', 100, 500, 501, appFiles,
+                "/data/app/com.vroot.app/lib/arm64/libvroot.so", "--kill-on-exit", "-r", debianRootfs, "--", "/bin/bash", "-l")
+            .addWithExe(501, "bash", 'S', 500, 501, 501, debianRootfs + "/var/log",
+                "/data/app/com.vroot.app/lib/arm64/libvroot.so", "/bin/bash", "-l");
+        Assert.assertEquals(debianRootfs + "/var/log", SessionProcessInspector.resolveSessionCwd(500, fgShellReader));
+
+        // 2. Non-job-control shell where tpgid stays on outer subreaper (pid 600, tpgid=600) -> child sh (pid 601)
+        FakeProcReader subreaperTpgidReader = new FakeProcReader()
+            .add(600, "libvroot.so", 'S', 100, 600, 600, appFiles,
+                "/data/app/com.vroot.app/lib/arm64/libvroot.so", "--kill-on-exit", "-r", debianRootfs, "--", "/bin/sh", "-l")
+            .addWithExe(601, "sh", 'S', 600, 600, 600, debianRootfs + "/root/workspace",
+                "/data/app/com.vroot.app/lib/arm64/libvroot.so", "/bin/sh", "-l");
+        Assert.assertEquals(debianRootfs + "/root/workspace",
+            SessionProcessInspector.resolveSessionCwd(600, subreaperTpgidReader));
+    }
 }

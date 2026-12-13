@@ -86,6 +86,20 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
             });
             containerCategory.addPreference(importPref);
 
+            if (VRootContainerManager.hasBundledSeedDebian(context)) {
+                Preference resetSeedPref = new Preference(context);
+                resetSeedPref.setTitle("Reset to Built-in Seed Debian");
+                resetSeedPref.setSummary("Reinstall the bundled clean Debian 13 (arm64) seed environment offline");
+                resetSeedPref.setOnPreferenceClickListener(p -> {
+                    Context ctx = getContext();
+                    if (ctx != null) {
+                        confirmAndResetSeedDebian();
+                    }
+                    return true;
+                });
+                containerCategory.addPreference(resetSeedPref);
+            }
+
             Preference rescuePref = new Preference(context);
             rescuePref.setTitle("Open Rescue Shell");
             rescuePref.setSummary("Start a built-in static rescue session for container maintenance");
@@ -204,9 +218,28 @@ public class TermuxPreferencesFragment extends PreferenceFragmentCompat {
     private void refreshDebianStatusSummary(@NonNull Context context) {
         if (mDebianStatusPreference == null) return;
         boolean debReady = VRootContainerManager.isDebianInstalled(context);
-        mDebianStatusPreference.setSummary(debReady
-            ? "Installed (" + VRootContainerManager.getDebianRootfsDir(context).getAbsolutePath() + ")"
-            : "Not installed (currently using built-in rescue shell)");
+        boolean hasSeed = VRootContainerManager.hasBundledSeedDebian(context);
+        if (debReady) {
+            mDebianStatusPreference.setSummary(
+                "Installed (" + VRootContainerManager.getDebianRootfsDir(context).getAbsolutePath() + ")"
+                + (hasSeed ? "\nBuilt-in Debian 13 (arm64) seed available for offline reset" : ""));
+        } else {
+            mDebianStatusPreference.setSummary(hasSeed
+                ? "Built-in Debian 13 (arm64) seed ready (will initialize on next session)"
+                : "Not installed (currently using built-in rescue shell)");
+        }
+    }
+
+    private void confirmAndResetSeedDebian() {
+        android.app.Activity activity = getActivity();
+        if (activity == null || activity.isFinishing()) return;
+        new AlertDialog.Builder(activity)
+            .setTitle("Reset to Built-in Seed Debian?")
+            .setMessage("This will replace the current Debian rootfs with a fresh built-in Debian 13 (arm64) environment. "
+                + "All custom packages and files inside /root will be replaced.")
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton("Reset", (d, w) -> TermuxActivity.requestConfirmedSeedDebianReset(activity))
+            .show();
     }
 
     @Override

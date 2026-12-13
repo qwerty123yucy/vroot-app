@@ -2,6 +2,7 @@ package com.termux.app.vroot;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.res.AssetFileDescriptor;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
@@ -23,10 +24,12 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -48,9 +51,15 @@ public final class VRootContainerManager {
         HOST_SH
     }
 
+    public interface ProgressListener {
+        void onProgress(long bytesDone, long totalBytes);
+    }
+
     private static final String LOG_TAG = "VRootContainerManager";
     private static final String RESCUE_ASSET_NAME = "rescue-rootfs.zip";
     private static final String RESCUE_STAMP_ASSET_NAME = "rescue-rootfs.sha256";
+    public static final String SEED_DEBIAN_ASSET_NAME = "debian-seed-arm64.tar.zst";
+    public static final String SEED_DEBIAN_STAMP_ASSET_NAME = "debian-seed-arm64.sha256";
     private static final String VROOT_CTL_LOCK_NAME = ".vroot-ctl.lock";
     private static final AtomicInteger IMPORT_SEQ = new AtomicInteger(1);
     private static final AtomicBoolean CONTAINER_MUTATION_ACTIVE = new AtomicBoolean(false);
@@ -261,6 +270,225 @@ public final class VRootContainerManager {
             recoverInterruptedDebianSwap(base);
         }
         return isDebianRootfsValid(rootfs);
+    }
+
+    public static boolean hasBundledSeedDebian(@NonNull Context context) {
+        try (InputStream ignored = context.getAssets().open(SEED_DEBIAN_ASSET_NAME)) {
+            return true;
+        } catch (IOException e) {
+            return false;
+        }
+    }
+
+    public static long getBundledSeedDebianSize(@NonNull Context context) {
+        try (AssetFileDescriptor afd = context.getAssets().openFd(SEED_DEBIAN_ASSET_NAME)) {
+            long len = afd.getLength();
+            return len > 0 ? len : -1L;
+        } catch (IOException e) {
+            return -1L;
+        }
+    }
+
+    public static boolean needsSeedDebianInstall(@NonNull Context context) {
+        return hasBundledSeedDebian(context) && !isDebianInstalled(context);
+    }
+
+    @NonNull
+    public static String formatProgressSummary(long bytesDone, long totalBytes) {
+        double doneMb = bytesDone / (1024.0 * 1024.0);
+        if (totalBytes > 0) {
+            int pct = (int) Math.min(100L, Math.max(0L, (bytesDone * 100L) / totalBytes));
+            double totalMb = totalBytes / (1024.0 * 1024.0);
+            return String.format(Locale.US, "%d%% (%.1f / %.1f MiB)", pct, doneMb, totalMb);
+        }
+        return String.format(Locale.US, "%.1f MiB extracted", doneMb);
+    }
+
+    /**
+     * Streams the bundled {@code assets/debian-seed-arm64.tar.zst} archive directly from
+     * {@link android.content.res.AssetManager} into {@code libvroot.so --strict-id0 -l} running
+     * {@code /bin/vroot-ctl import-stream <name> -} over stdin (zero extra disk copy, zero FIFO deadlock).
+     *
+     * @param forceOverwrite If {@code false}, returns immediately when Debian is already installed.
+     */
+    public static void installBundledSeedDebian(@NonNull Context context,
+                                                boolean forceOverwrite,
+                                                @Nullable ProgressListener listener) throws Exception {
+        if (isContainerMutationRunning()) {
+            throw new IllegalStateException("Another container import or reset is already in progress.");
+        }
+        ensureInitialized(context);
+        if (!tryBeginBackgroundContainerMutation()) {
+            throw new IllegalStateException("Another container import or reset is already in progress.");
+        }
+        File stageDir = null;
+        File hostDone = null;
+        try {
+            if (!forceOverwrite && isDebianInstalled(context)) {
+                return;
+            }
+            if (!hasBundledSeedDebian(context)) {
+                throw new IOException("Built-in seed Debian asset is not bundled in this build.");
+            }
+
+            long totalBytes = getBundledSeedDebianSize(context);
+            File rescueDir = getRescueContainerDir(context);
+            File rescueRootfs = getRescueRootfsDir(context);
+            ensureContainerAuxDirs(rescueDir);
+
+            int seq = IMPORT_SEQ.getAndIncrement();
+            String doneName = "seed-install-" + seq + ".ok";
+            hostDone = new File(getHostTmpDir(context), doneName);
+            if (hostDone.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                hostDone.delete();
+            }
+
+            String stageName = allocateStagingDirName();
+            stageDir = new File(getContainersBaseDir(context), stageName);
+            File stageL2s = new File(stageDir, ".l2s");
+            if (!stageL2s.isDirectory()) {
+                //noinspection ResultOfMethodCallIgnored
+                stageL2s.mkdirs();
+            }
+
+            List<String> cmd = new ArrayList<>(40);
+            cmd.add(getVrootBinaryPath(context));
+            cmd.add("--kill-on-exit");
+            cmd.add("--strict-id0");
+            cmd.add("-l");
+            cmd.add("-r");
+            cmd.add(rescueRootfs.getAbsolutePath());
+            cmd.add("-w");
+            cmd.add("/root");
+            cmd.add("-b");
+            cmd.add("/sys:/sys");
+            cmd.add("-b");
+            cmd.add(new File(rescueDir, "sysdata/sys_empty").getAbsolutePath() + ":/sys/fs/selinux");
+            cmd.add("-b");
+            cmd.add("/dev/urandom:/dev/random");
+            cmd.add("-b");
+            cmd.add(new File(rescueDir, "shm").getAbsolutePath() + ":/dev/shm");
+            cmd.add("-b");
+            cmd.add(getContainersBaseDir(context).getAbsolutePath() + ":/host-containers");
+            cmd.add("-b");
+            cmd.add(getHostTmpDir(context).getAbsolutePath() + ":/host-tmp");
+            cmd.add("--clean-env");
+            cmd.add("-E");
+            cmd.add("HOME=/root");
+            cmd.add("-E");
+            cmd.add("USER=root");
+            cmd.add("-E");
+            cmd.add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
+            cmd.add("-E");
+            cmd.add("LANG=C.UTF-8");
+            cmd.add("-E");
+            cmd.add("TZ=" + resolveHostTimezone());
+            cmd.add("-E");
+            cmd.add("PROOT_L2S_DIR=" + stageL2s.getAbsolutePath());
+            cmd.add("-E");
+            cmd.add("VROOT_STAGE_NAME=" + stageName);
+            cmd.add("-E");
+            cmd.add("VROOT_STREAM_DONE_FILE=/host-tmp/" + doneName);
+            cmd.add("--");
+            cmd.add("/bin/vroot-ctl");
+            cmd.add("import-stream");
+            cmd.add(SEED_DEBIAN_ASSET_NAME);
+            cmd.add("-");
+
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.directory(context.getFilesDir());
+            pb.redirectErrorStream(true);
+            Process proc = pb.start();
+
+            final StringBuilder logTail = new StringBuilder();
+            Thread logDrain = new Thread(() -> {
+                byte[] lbuf = new byte[4096];
+                try (InputStream err = proc.getInputStream()) {
+                    int n;
+                    while ((n = err.read(lbuf)) != -1) {
+                        String chunk = new String(lbuf, 0, n, StandardCharsets.UTF_8);
+                        synchronized (logTail) {
+                            logTail.append(chunk);
+                            if (logTail.length() > 4096) {
+                                logTail.delete(0, logTail.length() - 4096);
+                            }
+                        }
+                    }
+                } catch (IOException ignored) {
+                }
+            }, "vroot-seed-log-drain");
+            logDrain.setDaemon(true);
+            logDrain.start();
+
+            long written = 0L;
+            IOException streamError = null;
+            if (listener != null) {
+                listener.onProgress(0L, totalBytes);
+            }
+            try (InputStream assetIn = context.getAssets().open(SEED_DEBIAN_ASSET_NAME);
+                 OutputStream procIn = proc.getOutputStream()) {
+                byte[] buf = new byte[256 * 1024];
+                long lastNotifyMs = 0L;
+                int n;
+                while ((n = assetIn.read(buf)) != -1) {
+                    procIn.write(buf, 0, n);
+                    written += n;
+                    if (listener != null) {
+                        long now = System.currentTimeMillis();
+                        if (now - lastNotifyMs >= 64L || (totalBytes > 0 && written >= totalBytes)) {
+                            lastNotifyMs = now;
+                            listener.onProgress(written, totalBytes);
+                        }
+                    }
+                }
+                procIn.flush();
+                //noinspection ResultOfMethodCallIgnored
+                hostDone.createNewFile();
+            } catch (IOException e) {
+                streamError = e;
+            }
+
+            int rc = proc.waitFor();
+            try {
+                logDrain.join(5000L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+            }
+
+            String diag;
+            synchronized (logTail) {
+                diag = logTail.toString().trim();
+            }
+            if (rc != 0 || !isDebianInstalled(context)) {
+                String msg = "Seed Debian extraction failed (exit=" + rc + ")";
+                if (streamError != null) {
+                    msg += ": " + streamError.getMessage();
+                }
+                if (!diag.isEmpty()) {
+                    msg += "\n" + diag;
+                }
+                throw new IOException(msg);
+            }
+            if (streamError != null) {
+                throw streamError;
+            }
+
+            ensureContainerAuxDirs(getDebianContainerDir(context));
+            if (listener != null) {
+                listener.onProgress(totalBytes > 0 ? totalBytes : written, totalBytes);
+            }
+            Logger.logInfo(LOG_TAG, "Installed bundled seed Debian rootfs (" + written + " bytes streamed)");
+        } finally {
+            if (hostDone != null && hostDone.exists()) {
+                //noinspection ResultOfMethodCallIgnored
+                hostDone.delete();
+            }
+            if (stageDir != null && stageDir.exists()) {
+                deleteRecursively(stageDir);
+            }
+            endBackgroundContainerMutation();
+        }
     }
 
     @NonNull
@@ -538,12 +766,20 @@ public final class VRootContainerManager {
 
         String displayName = queryDisplayName(context.getContentResolver(), archiveUri);
         final String safeName = sanitizeArchiveDisplayName(displayName);
-        final String fifoName = "import-" + IMPORT_SEQ.getAndIncrement() + ".fifo";
+        final int seq = IMPORT_SEQ.getAndIncrement();
+        final String fifoName = "import-" + seq + ".fifo";
+        final String doneName = fifoName + ".ok";
         final String stageName = allocateStagingDirName();
-        final File hostFifo = new File(getHostTmpDir(context), fifoName);
+        final File hostTmpDir = getHostTmpDir(context);
+        final File hostFifo = new File(hostTmpDir, fifoName);
+        final File hostDone = new File(hostTmpDir, doneName);
         if (hostFifo.exists()) {
             //noinspection ResultOfMethodCallIgnored
             hostFifo.delete();
+        }
+        if (hostDone.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            hostDone.delete();
         }
         //noinspection OctalInteger
         Os.mkfifo(hostFifo.getAbsolutePath(), 0600);
@@ -559,6 +795,9 @@ public final class VRootContainerManager {
                         out.write(buf, 0, n);
                     }
                     out.flush();
+                    // Write completion marker before closing FIFO write-end so reader observes it upon EOF
+                    //noinspection ResultOfMethodCallIgnored
+                    hostDone.createNewFile();
                 }
             } catch (Exception e) {
                 Logger.logWarn(LOG_TAG, "Archive stream closed: " + e.getMessage());
@@ -580,7 +819,7 @@ public final class VRootContainerManager {
             stageL2s.mkdirs();
         }
 
-        List<String> args = new ArrayList<>(38);
+        List<String> args = new ArrayList<>(42);
         args.add("--kill-on-exit");
         args.add("--strict-id0");
         args.add("-l");
@@ -599,7 +838,7 @@ public final class VRootContainerManager {
         args.add("-b");
         args.add(getContainersBaseDir(context).getAbsolutePath() + ":/host-containers");
         args.add("-b");
-        args.add(getHostTmpDir(context).getAbsolutePath() + ":/host-tmp");
+        args.add(hostTmpDir.getAbsolutePath() + ":/host-tmp");
         args.add("--clean-env");
         args.add("-E");
         args.add("HOME=/root");
@@ -615,14 +854,17 @@ public final class VRootContainerManager {
         args.add("PROOT_L2S_DIR=" + stageL2s.getAbsolutePath());
         args.add("-E");
         args.add("VROOT_STAGE_NAME=" + stageName);
+        args.add("-E");
+        args.add("VROOT_STREAM_DONE_FILE=/host-tmp/" + doneName);
         args.add("--");
         args.add("/bin/sh");
         args.add("-c");
-        args.add("if /bin/vroot-ctl import-stream \"$1\" \"$2\"; then exit 0; else "
-            + "echo ''; echo '[!] Import failed. Press Enter to close.'; read _r; exit 1; fi");
+        args.add("if /bin/vroot-ctl import-stream \"$1\" \"$2\"; then rm -f \"$3\"; exit 0; else "
+            + "rm -f \"$3\"; echo ''; echo '[!] Import failed. Press Enter to close.'; read _r; exit 1; fi");
         args.add("sh");
         args.add(safeName);
         args.add("/host-tmp/" + fifoName);
+        args.add("/host-tmp/" + doneName);
 
         return new ExecutionCommand(
             executionId,
@@ -673,13 +915,105 @@ public final class VRootContainerManager {
         return null;
     }
 
-    @NonNull
-    private static String resolveGuestCwd(@NonNull File rootfsDir, @Nullable String candidate) {
-        if (candidate != null && candidate.startsWith("/") && !candidate.startsWith("/data/")) {
-            File guestDir = new File(rootfsDir, candidate.substring(1));
-            if (guestDir.isDirectory()) {
-                return candidate;
+    @Nullable
+    private static String stripHostDirPrefix(@NonNull String path, @NonNull String dirPrefix, @NonNull String guestMount) {
+        String cleanPrefix = dirPrefix;
+        while (cleanPrefix.endsWith("/") && cleanPrefix.length() > 1) {
+            cleanPrefix = cleanPrefix.substring(0, cleanPrefix.length() - 1);
+        }
+        if (path.equals(cleanPrefix)) {
+            return guestMount;
+        }
+        if (path.startsWith(cleanPrefix + "/")) {
+            String tail = path.substring(cleanPrefix.length());
+            return "/".equals(guestMount) ? tail : (guestMount + tail);
+        }
+        return null;
+    }
+
+    @Nullable
+    private static String mapCandidateToGuestPath(@NonNull File rootfsDir, @NonNull String candidate) {
+        List<String> candidateForms = new ArrayList<>(2);
+        candidateForms.add(candidate);
+        try {
+            String canon = new File(candidate).getCanonicalPath();
+            if (!canon.equals(candidate)) {
+                candidateForms.add(canon);
             }
+        } catch (IOException ignored) {
+        }
+
+        List<String> rootfsPrefixes = new ArrayList<>(2);
+        try {
+            rootfsPrefixes.add(rootfsDir.getCanonicalPath());
+        } catch (IOException ignored) {
+        }
+        String absRootfs = rootfsDir.getAbsolutePath();
+        if (!rootfsPrefixes.contains(absRootfs)) {
+            rootfsPrefixes.add(absRootfs);
+        }
+
+        for (String cForm : candidateForms) {
+            for (String rPrefix : rootfsPrefixes) {
+                String stripped = stripHostDirPrefix(cForm, rPrefix, "/");
+                if (stripped != null) {
+                    return stripped;
+                }
+            }
+        }
+
+        File containerDir = rootfsDir.getParentFile();
+        if (containerDir != null) {
+            File shmDir = new File(containerDir, "shm");
+            List<String> shmPrefixes = new ArrayList<>(2);
+            try {
+                shmPrefixes.add(shmDir.getCanonicalPath());
+            } catch (IOException ignored) {
+            }
+            String absShm = shmDir.getAbsolutePath();
+            if (!shmPrefixes.contains(absShm)) {
+                shmPrefixes.add(absShm);
+            }
+            for (String cForm : candidateForms) {
+                for (String sPrefix : shmPrefixes) {
+                    String stripped = stripHostDirPrefix(cForm, sPrefix, "/dev/shm");
+                    if (stripped != null) {
+                        return stripped;
+                    }
+                }
+            }
+        }
+
+        return candidate;
+    }
+
+    @NonNull
+    static String resolveGuestCwd(@NonNull File rootfsDir, @Nullable String candidate) {
+        if (candidate == null || !candidate.startsWith("/")) {
+            return "/root";
+        }
+        String guestPath = mapCandidateToGuestPath(rootfsDir, candidate);
+        if (guestPath == null || !guestPath.startsWith("/") || guestPath.startsWith("/data/")) {
+            return "/root";
+        }
+        if ("/".equals(guestPath)) {
+            return rootfsDir.isDirectory() ? "/" : "/root";
+        }
+        if ("/dev/shm".equals(guestPath) || guestPath.startsWith("/dev/shm/")) {
+            File containerDir = rootfsDir.getParentFile();
+            if (containerDir != null) {
+                String rel = guestPath.substring("/dev/shm".length());
+                File shmTarget = rel.isEmpty()
+                    ? new File(containerDir, "shm")
+                    : new File(new File(containerDir, "shm"), rel.substring(1));
+                if (shmTarget.isDirectory()) {
+                    return guestPath;
+                }
+            }
+        }
+        File guestDir = new File(rootfsDir, guestPath.substring(1));
+        if (guestDir.isDirectory()) {
+            return guestPath;
         }
         return "/root";
     }

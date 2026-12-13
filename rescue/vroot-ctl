@@ -31,6 +31,9 @@ is_valid_rootfs_dir() {
 }
 
 cleanup_op() {
+    if [ -n "${VROOT_STREAM_DONE_FILE:-}" ]; then
+        rm -f "$VROOT_STREAM_DONE_FILE" 2>/dev/null || true
+    fi
     if [ -n "$ACTIVE_STAGE_DIR" ] && [ -d "$ACTIVE_STAGE_DIR" ]; then
         rm -rf "$ACTIVE_STAGE_DIR" 2>/dev/null || true
     fi
@@ -243,6 +246,16 @@ EOF
 decompress_stream() {
     name_lc="$(echo "$1" | tr 'A-Z' 'a-z')"
     src_path="$2"
+    if [ "$src_path" = "-" ]; then
+        case "$name_lc" in
+            *.tar.zst|*.tzst|*.zst) zstdcat ;;
+            *.tar.xz|*.txz|*.xz)    xz -dc ;;
+            *.tar.gz|*.tgz|*.gz)    gzip -dc ;;
+            *.tar.bz2|*.tbz2|*.bz2) bzip2 -dc ;;
+            *)                      cat ;;
+        esac
+        return
+    fi
     case "$name_lc" in
         *.tar.zst|*.tzst|*.zst)
             zstdcat "$src_path"
@@ -284,7 +297,30 @@ do_import() {
     clean_stage_preserving_l2s_inode "$stage_dir"
 
     echo "[2/3] Extracting archive..."
-    decompress_stream "$hint_name" "$src_path" | tar -xf - -C "$stage_dir"
+    decomp_rc_file="$LOCK_DIR/decomp.rc"
+    rm -f "$decomp_rc_file"
+    {
+        rc=0
+        decompress_stream "$hint_name" "$src_path" || rc=$?
+        echo "$rc" > "$decomp_rc_file"
+    } | {
+        tr_rc=0
+        tar -xf - -C "$stage_dir" || tr_rc=$?
+        if [ "$tr_rc" -eq 0 ]; then
+            cat >/dev/null 2>&1 || true
+        fi
+        exit "$tr_rc"
+    }
+    decomp_rc="$(cat "$decomp_rc_file" 2>/dev/null || echo 1)"
+    rm -f "$decomp_rc_file"
+    if [ "$decomp_rc" != "0" ]; then
+        echo "[ERROR] Archive decompression failed (exit $decomp_rc)." >&2
+        exit 1
+    fi
+    if [ "${VROOT_STREAM_DONE_FILE:-}" != "" ] && [ ! -f "$VROOT_STREAM_DONE_FILE" ]; then
+        echo "[ERROR] Archive input stream closed before completion." >&2
+        exit 1
+    fi
 
     echo "[3/3] Finalizing rootfs..."
     normalize_extracted_rootfs "$stage_dir"
