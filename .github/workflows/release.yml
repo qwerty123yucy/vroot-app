@@ -1,0 +1,339 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to build and publish (defaults to current ref, e.g. v0.3.9)'
+        required: false
+        type: string
+      rebuild_seed_debian:
+        description: 'Rebuild Debian 13 (trixie) arm64 seed rootfs from scratch via mmdebstrap'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: 'Publish as a draft release instead of immediately live'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      NDK_VERSION: '28.2.13676358'
+      BUILD_TOOLS_VERSION: '36.0.0'
+      BUNDLETOOL_VERSION: '1.18.1'
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Resolve target release tag
+        id: target
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+          case "$TAG" in
+            v*) ;;
+            *)
+              echo "ERROR: Target ref '$TAG' must be a version tag starting with 'v' (e.g. v0.3.9)." >&2
+              exit 1
+              ;;
+          esac
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Target release tag: $TAG"
+
+      - name: Checkout vroot-app at release tag
+        uses: actions/checkout@v7
+        with:
+          path: vroot-app
+          ref: ${{ steps.target.outputs.tag }}
+
+      - name: Validate tag matches gradle.properties version
+        id: version
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+        run: |
+          VER_NAME="$(grep -E '^vrootAppVersionName=' vroot-app/gradle.properties | cut -d= -f2- | tr -d '[:space:]')"
+          VER_CODE="$(grep -E '^vrootAppVersionCode=' vroot-app/gradle.properties | cut -d= -f2- | tr -d '[:space:]')"
+          VROOT_REF="$(grep -E '^vrootRef=' vroot-app/gradle.properties | cut -d= -f2- | tr -d '[:space:]')"
+          if [ "$TAG" != "v${VER_NAME}" ]; then
+            echo "ERROR: Release tag '$TAG' does not match vrootAppVersionName='v${VER_NAME}' in gradle.properties." >&2
+            exit 1
+          fi
+          COMMIT_SHORT="$(git -C vroot-app rev-parse --short HEAD)"
+          echo "name=${VER_NAME}" >> "$GITHUB_OUTPUT"
+          echo "code=${VER_CODE}" >> "$GITHUB_OUTPUT"
+          echo "vroot_ref=${VROOT_REF}" >> "$GITHUB_OUTPUT"
+          echo "commit_short=${COMMIT_SHORT}" >> "$GITHUB_OUTPUT"
+          echo "Validated release v${VER_NAME} (versionCode=${VER_CODE}, vrootRef=${VROOT_REF}, commit=${COMMIT_SHORT})"
+
+      - name: Resolve and checkout matching vroot runtime
+        env:
+          PINNED_REF: ${{ steps.version.outputs.vroot_ref }}
+        run: |
+          REF="${PINNED_REF:-main}"
+          rm -rf vroot
+          git init -q vroot
+          git -C vroot remote add origin https://github.com/qwerty123yucy/vroot.git
+          git -C vroot fetch --depth=1 origin "$REF"
+          git -C vroot checkout -q FETCH_HEAD
+          echo "Checked out qwerty123yucy/vroot @ $REF ($(git -C vroot rev-parse --short HEAD))"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Decode release signing keystore
+        id: signing
+        env:
+          VROOT_KEYSTORE_B64: ${{ secrets.VROOT_KEYSTORE_B64 }}
+          VROOT_KEY_PASS: ${{ secrets.VROOT_KEY_PASS }}
+          VROOT_KEY_ALIAS: ${{ secrets.VROOT_KEY_ALIAS }}
+          VROOT_EXPECTED_SIGNER_SHA256: ${{ secrets.VROOT_EXPECTED_SIGNER_SHA256 }}
+        run: |
+          if [ -z "$VROOT_KEYSTORE_B64" ] || [ -z "$VROOT_KEY_PASS" ]; then
+            echo "ERROR: Missing required repository secrets VROOT_KEYSTORE_B64 and/or VROOT_KEY_PASS." >&2
+            exit 1
+          fi
+          SIGN_DIR="$RUNNER_TEMP/vroot-signing"
+          mkdir -p "$SIGN_DIR"
+          chmod 700 "$SIGN_DIR"
+          printf '%s' "$VROOT_KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$SIGN_DIR/vroot-release.jks"
+          printf '%s' "$VROOT_KEY_PASS" > "$SIGN_DIR/vroot-release.pass"
+          chmod 600 "$SIGN_DIR/vroot-release.jks" "$SIGN_DIR/vroot-release.pass"
+
+          ALIAS="${VROOT_KEY_ALIAS:-vroot}"
+          FP="$(keytool -list -v -keystore "$SIGN_DIR/vroot-release.jks" -storepass:file "$SIGN_DIR/vroot-release.pass" -alias "$ALIAS" \
+            | awk '/SHA256:/ {gsub(/:/, "", $2); print tolower($2); exit}')"
+          if [ -z "$FP" ]; then
+            echo "ERROR: Failed to read SHA-256 fingerprint for alias '$ALIAS' from keystore." >&2
+            exit 1
+          fi
+          if [ -n "$VROOT_EXPECTED_SIGNER_SHA256" ]; then
+            EXPECTED="$(printf '%s' "$VROOT_EXPECTED_SIGNER_SHA256" | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]')"
+            if [ "$FP" != "$EXPECTED" ]; then
+              echo "ERROR: Keystore fingerprint '$FP' does not match VROOT_EXPECTED_SIGNER_SHA256 '$EXPECTED'." >&2
+              exit 1
+            fi
+          fi
+          echo "keystore=$SIGN_DIR/vroot-release.jks" >> "$GITHUB_OUTPUT"
+          echo "pass_file=$SIGN_DIR/vroot-release.pass" >> "$GITHUB_OUTPUT"
+          echo "alias=$ALIAS" >> "$GITHUB_OUTPUT"
+          echo "fingerprint=$FP" >> "$GITHUB_OUTPUT"
+          echo "fingerprint_short=${FP:0:8}" >> "$GITHUB_OUTPUT"
+          echo "Signing keystore ready (alias=$ALIAS, sha256=${FP:0:8}...)"
+
+      - name: Install Android SDK 36 & NDK 28
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" \
+            "build-tools;${BUILD_TOOLS_VERSION}" \
+            "ndk;${NDK_VERSION}"
+
+      - name: Download bundletool
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/bundletool-all.jar" \
+            "https://github.com/google/bundletool/releases/download/${BUNDLETOOL_VERSION}/bundletool-all-${BUNDLETOOL_VERSION}.jar"
+
+      - name: Prepare Debian 13 ARM64 seed assets
+        id: seed
+        env:
+          REBUILD_SEED: ${{ inputs.rebuild_seed_debian == true }}
+          TARGET_TAG: ${{ steps.target.outputs.tag }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          ASSETS_DIR="$GITHUB_WORKSPACE/vroot-app/build/seed-debian/assets"
+          mkdir -p "$ASSETS_DIR"
+          REUSED=false
+
+          if [ "$REBUILD_SEED" != "true" ]; then
+            SEED_DL="$RUNNER_TEMP/prev-seed"
+            mkdir -p "$SEED_DL"
+            while IFS= read -r PREV_TAG; do
+              [ -n "$PREV_TAG" ] || continue
+              rm -f "$SEED_DL"/*.apk
+              if gh release download "$PREV_TAG" -R "$REPO_SLUG" --pattern "*+debian13-arm64-v8a.apk" --dir "$SEED_DL" --clobber 2>/dev/null; then
+                PREV_APK="$(ls -1 "$SEED_DL"/*+debian13-arm64-v8a.apk | head -n 1)"
+                python3 - "$PREV_APK" "$ASSETS_DIR" <<'PY'
+          import hashlib, os, sys, zipfile
+          apk_path, out_dir = sys.argv[1], sys.argv[2]
+          with zipfile.ZipFile(apk_path) as zf:
+              for name in ("debian-seed-arm64.tar.zst", "debian-seed-arm64.sha256"):
+                  with open(os.path.join(out_dir, name), "wb") as f:
+                      f.write(zf.read("assets/" + name))
+          zst = os.path.join(out_dir, "debian-seed-arm64.tar.zst")
+          sha = os.path.join(out_dir, "debian-seed-arm64.sha256")
+          digest = hashlib.sha256(open(zst, "rb").read()).hexdigest()
+          stamp = open(sha, "r", encoding="utf-8").read().strip()
+          if digest[:24] not in stamp:
+              raise SystemExit(f"Seed SHA mismatch: {digest} vs {stamp}")
+          print(f"Reused verified seed rootfs from {os.path.basename(apk_path)} ({stamp}, {os.path.getsize(zst)} bytes)")
+          PY
+                REUSED=true
+                break
+              fi
+            done < <(gh release list -R "$REPO_SLUG" --limit 20 --json tagName,isDraft \
+              --jq ".[] | select(.isDraft == false and .tagName != \"$TARGET_TAG\") | .tagName" || true)
+          fi
+
+          if [ "$REUSED" != "true" ]; then
+            echo "Building Debian 13 (trixie) arm64 seed rootfs via mmdebstrap..."
+            sudo apt-get update -qq
+            sudo apt-get install -y -qq mmdebstrap zstd fakechroot fakeroot qemu-user-static debian-archive-keyring
+            sudo VROOT_MMDEBSTRAP_MODE=root VROOT_SEED_OUT_DIR="$ASSETS_DIR" \
+              bash "$GITHUB_WORKSPACE/vroot-app/scripts/build_seed_debian.sh"
+            sudo chown -R "$(id -u):$(id -g)" "$ASSETS_DIR"
+          fi
+
+          SEED_BYTES="$(stat -c %s "$ASSETS_DIR/debian-seed-arm64.tar.zst")"
+          SEED_MIB="$(awk -v b="$SEED_BYTES" 'BEGIN { printf "%.2f", b / 1048576 }')"
+          echo "size_mib=$SEED_MIB" >> "$GITHUB_OUTPUT"
+
+      - name: Build, test, sign, and verify minimal release variant
+        working-directory: vroot-app
+        env:
+          VROOT_KEYSTORE: ${{ steps.signing.outputs.keystore }}
+          VROOT_KEY_PASS_FILE: ${{ steps.signing.outputs.pass_file }}
+          VROOT_KEY_ALIAS: ${{ steps.signing.outputs.alias }}
+        run: |
+          ./gradlew --no-daemon --warning-mode all \
+            -PvrootDir="$GITHUB_WORKSPACE/vroot" \
+            -PbundletoolJar="$RUNNER_TEMP/bundletool-all.jar" \
+            -PrequireBundletool=true \
+            -PrequireReleaseSignature=true \
+            -PexpectedSignerSha256="${{ steps.signing.outputs.fingerprint }}" \
+            check verifyReleaseArtifacts
+
+          OUT_DIR="$RUNNER_TEMP/release-dist"
+          mkdir -p "$OUT_DIR"
+          VER="${{ steps.version.outputs.name }}"
+          cp "build/dist/vroot-app-v${VER}-arm64-v8a.apk" "build/dist/vroot-app-v${VER}.aab" "$OUT_DIR/"
+
+      - name: Build, sign, and verify +debian13 release variant
+        working-directory: vroot-app
+        env:
+          VROOT_KEYSTORE: ${{ steps.signing.outputs.keystore }}
+          VROOT_KEY_PASS_FILE: ${{ steps.signing.outputs.pass_file }}
+          VROOT_KEY_ALIAS: ${{ steps.signing.outputs.alias }}
+        run: |
+          ./gradlew --no-daemon --warning-mode all \
+            -PvrootDir="$GITHUB_WORKSPACE/vroot" \
+            -PwithSeedDebian=true \
+            -PbundletoolJar="$RUNNER_TEMP/bundletool-all.jar" \
+            -PrequireBundletool=true \
+            -PrequireReleaseSignature=true \
+            -PexpectedSignerSha256="${{ steps.signing.outputs.fingerprint }}" \
+            verifyReleaseArtifacts
+
+          OUT_DIR="$RUNNER_TEMP/release-dist"
+          VER="${{ steps.version.outputs.name }}"
+          cp "build/dist/vroot-app-v${VER}+debian13-arm64-v8a.apk" "build/dist/vroot-app-v${VER}+debian13.aab" "$OUT_DIR/"
+
+      - name: Confirm clean git tree and generate SHA256SUMS.txt
+        run: |
+          test -z "$(git -C vroot-app status --short)"
+          VER="${{ steps.version.outputs.name }}"
+          cd "$RUNNER_TEMP/release-dist"
+          sha256sum \
+            "vroot-app-v${VER}-arm64-v8a.apk" \
+            "vroot-app-v${VER}.aab" \
+            "vroot-app-v${VER}+debian13-arm64-v8a.apk" \
+            "vroot-app-v${VER}+debian13.aab" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload signed artifacts to Actions run
+        uses: actions/upload-artifact@v7
+        with:
+          name: vroot-app-${{ steps.target.outputs.tag }}-signed
+          path: ${{ runner.temp }}/release-dist/*
+
+      - name: Publish GitHub Release
+        env:
+          TAG: ${{ steps.target.outputs.tag }}
+          VER: ${{ steps.version.outputs.name }}
+          VER_CODE: ${{ steps.version.outputs.code }}
+          COMMIT_SHORT: ${{ steps.version.outputs.commit_short }}
+          VROOT_REF: ${{ steps.version.outputs.vroot_ref }}
+          FP_SHORT: ${{ steps.signing.outputs.fingerprint_short }}
+          SEED_MIB: ${{ steps.seed.outputs.size_mib }}
+          IS_DRAFT: ${{ inputs.draft == true }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          OUT_DIR="$RUNNER_TEMP/release-dist"
+          MIN_APK="$OUT_DIR/vroot-app-v${VER}-arm64-v8a.apk"
+          MIN_AAB="$OUT_DIR/vroot-app-v${VER}.aab"
+          DEB_APK="$OUT_DIR/vroot-app-v${VER}+debian13-arm64-v8a.apk"
+          DEB_AAB="$OUT_DIR/vroot-app-v${VER}+debian13.aab"
+          SUMS="$OUT_DIR/SHA256SUMS.txt"
+
+          MIN_MIB="$(awk -v b="$(stat -c %s "$MIN_APK")" 'BEGIN { printf "%.2f", b / 1048576 }')"
+          DEB_MIB="$(awk -v b="$(stat -c %s "$DEB_APK")" 'BEGIN { printf "%.2f", b / 1048576 }')"
+
+          TITLE="v${VER} — Standalone vroot (Minimal Rescue & Bundled Debian 13 ARM64 / 纯净轻量版与 Debian 13 种子合并版)"
+          NOTES_FILE="$RUNNER_TEMP/release-notes.md"
+          {
+            cat <<EOF
+          > Both \`v${VER}\` variants are built from \`${TAG}\` (\`${COMMIT_SHORT}\`) via GitHub Actions and attached to this single release / 本次 \`v${VER}\` 由 GitHub Actions 从 \`${TAG}\`（\`${COMMIT_SHORT}\`）自动构建并在同一 Release 页面提供两套签名安装包（\`versionCode=${VER_CODE}\`，\`minSdkVersion=34\`，发布证书 \`${FP_SHORT}...\`，可直接覆盖升级旧版）：
+          >
+          > - **\`vroot-app-v${VER}-arm64-v8a.apk\`** (\`${MIN_MIB} MiB\`, \`versionName=${VER}\`) — Minimal standalone rescue build without a bundled Debian rootfs; import any \`.tar.zst\` / \`.tar.xz\` / \`.tar.gz\` / \`.tar\` rootfs via the system file picker.
+          > - **\`vroot-app-v${VER}+debian13-arm64-v8a.apk\`** (\`${DEB_MIB} MiB\`, \`versionName=${VER}+debian13\`) — Bundled Debian 13 (\`trixie\`) ARM64 seed build (\`${SEED_MIB} MiB\` \`ZIP_STORED\` rootfs), streamed automatically on first launch when no Debian container is installed.
+
+          ---
+
+          ### Build & Verification / 构建与验证
+          - Bundled runtime: [\`vroot\` \`${VROOT_REF}\`](https://github.com/qwerty123yucy/vroot/tree/${VROOT_REF})
+          - Verified in CI: Gradle \`check\` across all 4 modules, \`testVrootCtl\`, Android Lint, APK Signature Scheme v3 (\`${FP_SHORT}...\`), \`zipalign -c 4\`, 16 KB ELF (\`libvroot.so\` + \`libtermux.so\`, zero SIMD/\`x18\`/\`x28\`), \`jarsigner -verify\`, and \`bundletool validate\` (\`PAGE_ALIGNMENT_16K\`).
+
+          ### SHA-256 Checksums
+
+          \`\`\`text
+          EOF
+            cat "$SUMS"
+            printf '```\n'
+          } > "$NOTES_FILE"
+
+          if gh release view "$TAG" -R "$REPO_SLUG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; uploading/replacing assets..."
+            gh release upload "$TAG" -R "$REPO_SLUG" --clobber \
+              "$MIN_APK" "$MIN_AAB" "$DEB_APK" "$DEB_AAB" "$SUMS"
+          else
+            CREATE_ARGS=(
+              release create "$TAG"
+              -R "$REPO_SLUG"
+              --title "$TITLE"
+              --notes-file "$NOTES_FILE"
+              --generate-notes
+            )
+            if [ "$IS_DRAFT" = "true" ]; then
+              CREATE_ARGS+=(--draft)
+            fi
+            gh "${CREATE_ARGS[@]}" \
+              "$MIN_APK" "$MIN_AAB" "$DEB_APK" "$DEB_AAB" "$SUMS"
+          fi
+
+      - name: Clean up signing materials
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/vroot-signing"
