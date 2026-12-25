@@ -13,6 +13,7 @@ ZSTDCAT_SRC = os.path.join(RESCUE_DIR, "bin", "zstdcat")
 APPLETS_TXT = os.path.join(RESCUE_DIR, "busybox-applets.txt")
 VROOT_CTL_SRC = os.path.join(RESCUE_DIR, "vroot-ctl")
 PROFILE_SRC = os.path.join(RESCUE_DIR, "profile")
+ZONEINFO_SRC = os.path.join(RESCUE_DIR, "zoneinfo", "America", "Los_Angeles")
 
 
 def load_applets(verify: bool) -> list[str]:
@@ -64,6 +65,7 @@ def main() -> None:
     zstdcat_bytes = open(ZSTDCAT_SRC, "rb").read()
     vroot_ctl_bytes = open(VROOT_CTL_SRC, "rb").read()
     profile_bytes = open(PROFILE_SRC, "rb").read()
+    zoneinfo_bytes = open(ZONEINFO_SRC, "rb").read()
     libvroot_bytes = open(args.libvroot, "rb").read()
 
     symlinks = []
@@ -84,6 +86,9 @@ def main() -> None:
         put_deterministic(zf, "bin/zstdcat", zstdcat_bytes)
         put_deterministic(zf, "bin/vroot-ctl", vroot_ctl_bytes)
         put_deterministic(zf, "etc/profile", profile_bytes)
+        put_deterministic(zf, "etc/localtime", zoneinfo_bytes)
+        put_deterministic(zf, "etc/timezone", "America/Los_Angeles\n")
+        put_deterministic(zf, "usr/share/zoneinfo/America/Los_Angeles", zoneinfo_bytes)
         put_deterministic(zf, "etc/vroot-rescue", "vroot-rescue\n")
         put_deterministic(
             zf,

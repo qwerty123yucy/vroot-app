@@ -17,7 +17,7 @@ trap 'rm -rf "$WORK"' EXIT
 
 SUITE="${VROOT_DEBIAN_SUITE:-trixie}"
 MIRROR="${VROOT_DEBIAN_MIRROR:-http://deb.debian.org/debian}"
-PACKAGES="${VROOT_SEED_PACKAGES:-ca-certificates,curl,less,nano,procps,netbase}"
+PACKAGES="${VROOT_SEED_PACKAGES:-ca-certificates,curl,less,nano,procps,netbase,locales,tzdata}"
 MODE="${VROOT_MMDEBSTRAP_MODE:-fakechroot}"
 
 mkdir -p "$ASSETS_DIR"
@@ -41,6 +41,7 @@ python3 -c 'import os, sys; os.closerange(3, 4096); os.execvp(sys.argv[1], sys.a
     --dpkgopt='path-include=/usr/share/doc/*/copyright' \
     --dpkgopt='path-exclude=/usr/share/locale/*' \
     --dpkgopt='path-include=/usr/share/locale/locale.alias' \
+    --customize-hook='printf "en_US.UTF-8 UTF-8\n" > /etc/locale.gen && /usr/sbin/locale-gen' \
     "$SUITE" \
     "$ROOTFS_DIR" \
     "$MIRROR"
@@ -119,6 +120,22 @@ alias ll='ls -la'
 alias grep='grep --color=auto'
 EOF
 chmod 0644 "$ROOTFS_DIR/root/.profile" "$ROOTFS_DIR/root/.bashrc"
+
+# Fixed guest timezone and locale (America/Los_Angeles, en_US.UTF-8)
+ln -sfn /usr/share/zoneinfo/America/Los_Angeles "$ROOTFS_DIR/etc/localtime"
+printf 'America/Los_Angeles\n' > "$ROOTFS_DIR/etc/timezone"
+printf 'en_US.UTF-8 UTF-8\n' > "$ROOTFS_DIR/etc/locale.gen"
+printf 'LANG=en_US.UTF-8\n' > "$ROOTFS_DIR/etc/default/locale"
+mkdir -p -m 0755 "$ROOTFS_DIR/etc/profile.d"
+cat > "$ROOTFS_DIR/etc/profile.d/00-vroot-env.sh" <<'EOF'
+export LANG="en_US.UTF-8"
+export TZ="America/Los_Angeles"
+EOF
+chmod 0644 \
+    "$ROOTFS_DIR/etc/timezone" \
+    "$ROOTFS_DIR/etc/locale.gen" \
+    "$ROOTFS_DIR/etc/default/locale" \
+    "$ROOTFS_DIR/etc/profile.d/00-vroot-env.sh"
 
 # Strip caches, machine-id, device nodes, and temporary files
 rm -rf \
