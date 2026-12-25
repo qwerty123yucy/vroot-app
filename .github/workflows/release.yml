@@ -202,7 +202,9 @@ jobs:
           if [ "$REUSED" != "true" ]; then
             echo "Building Debian 13 (trixie) arm64 seed rootfs via mmdebstrap..."
             sudo apt-get update -qq
-            sudo apt-get install -y -qq mmdebstrap zstd fakechroot fakeroot qemu-user-static debian-archive-keyring
+            sudo apt-get install -y -qq mmdebstrap zstd fakechroot fakeroot qemu-user qemu-user-binfmt debian-archive-keyring
+            sudo systemctl restart systemd-binfmt || true
+            test -e /proc/sys/fs/binfmt_misc/qemu-aarch64
             sudo VROOT_MMDEBSTRAP_MODE=root VROOT_SEED_OUT_DIR="$ASSETS_DIR" \
               bash "$GITHUB_WORKSPACE/vroot-app/scripts/build_seed_debian.sh"
             sudo chown -R "$(id -u):$(id -g)" "$ASSETS_DIR"
