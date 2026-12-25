@@ -41,7 +41,7 @@ python3 -c 'import os, sys; os.closerange(3, 4096); os.execvp(sys.argv[1], sys.a
     --dpkgopt='path-include=/usr/share/doc/*/copyright' \
     --dpkgopt='path-exclude=/usr/share/locale/*' \
     --dpkgopt='path-include=/usr/share/locale/locale.alias' \
-    --customize-hook='printf "en_US.UTF-8 UTF-8\n" > /etc/locale.gen && /usr/sbin/locale-gen' \
+    --customize-hook='printf "en_US.UTF-8 UTF-8\n" > "$1/etc/locale.gen" && chroot "$1" /usr/sbin/locale-gen' \
     "$SUITE" \
     "$ROOTFS_DIR" \
     "$MIRROR"
@@ -136,6 +136,11 @@ chmod 0644 \
     "$ROOTFS_DIR/etc/locale.gen" \
     "$ROOTFS_DIR/etc/default/locale" \
     "$ROOTFS_DIR/etc/profile.d/00-vroot-env.sh"
+if [ ! -e "$ROOTFS_DIR/usr/lib/locale/locale-archive" ] \
+    && [ ! -d "$ROOTFS_DIR/usr/lib/locale/en_US.utf8" ]; then
+    echo "ERROR: en_US.UTF-8 locale was not generated inside the seed rootfs" >&2
+    exit 1
+fi
 
 # Strip caches, machine-id, device nodes, and temporary files
 rm -rf \
