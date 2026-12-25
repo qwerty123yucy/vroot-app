@@ -12,7 +12,7 @@
 
 Two release variants are built from a single codebase (`main`):
 - **Standalone (`v0.3.11`, default)**: Minimal build (~`6.9 MiB` APK), bundling only a `1.3 MB` static `rescue` rootfs (`busybox`, `zstdcat`, `vroot-ctl`) for zero-permission streaming import of any custom `AArch64` Linux rootfs archive.
-- **Seed Debian (`v0.3.11+debian13`, `-PwithSeedDebian=true`)**: Self-contained build (~`34.6 MiB` APK), bundling a clean `27.7 MiB` **Debian 13 (`trixie`) ARM64** seed rootfs (`apt`, `dpkg`, `bash`, `ca-certificates`, `curl`, `nano`, `less`, `procps`, `netbase`, `locales`, `tzdata`; fixed to `en_US.UTF-8` and `America/Los_Angeles`) generated into `build/seed-debian/assets/` that streams directly into place on first launch.
+- **Seed Debian (`v0.3.11+debian13`, `-PwithSeedDebian=true`)**: Self-contained build (~`35.0 MiB` APK), bundling a clean `28.1 MiB` **Debian 13 (`trixie`) ARM64** seed rootfs (`apt`, `dpkg`, `bash`, `ca-certificates`, `curl`, `nano`, `less`, `procps`, `netbase`, `locales`, `tzdata`; fixed to `en_US.UTF-8` and `America/Los_Angeles`) generated into `build/seed-debian/assets/` that streams directly into place on first launch.
 
 ### 1. Relationship with Termux: What Was Reused vs. What Changed
 
@@ -39,7 +39,7 @@ Two release variants are built from a single codebase (`main`):
 
 1. **First Launch**:
    - **Standalone build**: Unpacks `assets/rescue-rootfs.zip` (`1.3 MB`) in ~`0.1 s` and opens the `rescue` shell.
-   - **Seed Debian build (`-PwithSeedDebian=true`)**: Automatically streams `assets/debian-seed-arm64.tar.zst` (`27.7 MiB`) from `AssetManager` into `libvroot.so --strict-id0 -l` with a progress bar (without duplicating the archive on disk, and never overwriting an existing Debian installation) and opens an interactive Debian 13 `bash -l` session.
+   - **Seed Debian build (`-PwithSeedDebian=true`)**: Automatically streams `assets/debian-seed-arm64.tar.zst` (`28.1 MiB`) from `AssetManager` into `libvroot.so --strict-id0 -l` with a progress bar (without duplicating the archive on disk, and never overwriting an existing Debian installation) and opens an interactive Debian 13 `bash -l` session.
 2. **Importing or Resetting Debian**:
    - **Import custom rootfs**: Long-press terminal → **More...** → **Import Debian Rootfs** (or **Settings → Import Debian Rootfs...**) and pick any `.tar.zst`, `.tar.xz`, `.tar.gz`, or `.tar` archive (supports `proot-distro backup` archives and standard `AArch64` rootfs tarballs, preserving `.l2s` hardlinks).
    - **Offline reset (Seed Debian build)**: **Settings → Reset to Built-in Seed Debian** restores a clean Debian 13 environment offline.
@@ -84,7 +84,7 @@ bash scripts/build_seed_debian.sh
 
 单一主干分支（`main`）通过构建参数生成两种发行变体：
 - **纯净轻量版（`v0.3.11`，默认构建）**：APK 约 `6.9 MiB`，仅内置 `1.3 MB` 静态 `rescue` 救援环境（`busybox`、`zstdcat`、`vroot-ctl`），可通过系统文件选择器零存储权限流式导入任意 `AArch64` Linux 根文件系统归档。
-- **整合种子环境版（`v0.3.11+debian13`，`-PwithSeedDebian=true`）**：APK 约 `34.6 MiB`，按需打包生成在 `build/seed-debian/assets/` 下的 `27.7 MiB` 精简版 **Debian 13 (`trixie`) ARM64** 根文件系统（含 `apt`、`dpkg`、`bash`、`ca-certificates`、`curl`、`nano`、`less`、`procps`、`netbase`、`locales`、`tzdata`，默认区域与语言为 `en_US.UTF-8`、时区为 `America/Los_Angeles`），首次启动自动流式解包并直接进入 Debian 终端。
+- **整合种子环境版（`v0.3.11+debian13`，`-PwithSeedDebian=true`）**：APK 约 `35.0 MiB`，按需打包生成在 `build/seed-debian/assets/` 下的 `28.1 MiB` 精简版 **Debian 13 (`trixie`) ARM64** 根文件系统（含 `apt`、`dpkg`、`bash`、`ca-certificates`、`curl`、`nano`、`less`、`procps`、`netbase`、`locales`、`tzdata`，默认区域与语言为 `en_US.UTF-8`、时区为 `America/Los_Angeles`），首次启动自动流式解包并直接进入 Debian 终端。
 
 ### 1. 与 Termux 的关系：复用了什么，改写了什么
 
@@ -111,7 +111,7 @@ bash scripts/build_seed_debian.sh
 
 1. **首次启动**：
    - **纯净轻量版**：约 `0.1` 秒内解包内置 `assets/rescue-rootfs.zip`（`1.3 MB`）进入 `rescue` 救援终端。
-   - **整合种子环境版（`-PwithSeedDebian=true`）**：首次打开且尚无 Debian 容器时，自动将未压缩存储的 `assets/debian-seed-arm64.tar.zst`（`27.7 MiB`）从 `AssetManager` 直接流式送入 `libvroot.so --strict-id0 -l` 解包（显示实时百分比进度条，不产生双倍临时文件，且若已有 Debian 容器绝不覆盖），完成后直接进入 Debian 13 `bash -l` 会话。
+   - **整合种子环境版（`-PwithSeedDebian=true`）**：首次打开且尚无 Debian 容器时，自动将未压缩存储的 `assets/debian-seed-arm64.tar.zst`（`28.1 MiB`）从 `AssetManager` 直接流式送入 `libvroot.so --strict-id0 -l` 解包（显示实时百分比进度条，不产生双倍临时文件，且若已有 Debian 容器绝不覆盖），完成后直接进入 Debian 13 `bash -l` 会话。
 2. **导入或离线重置 Debian**：
    - **导入自定义根文件系统**：终端内长按 → **More...** → **Import Debian Rootfs**（或 **Settings → Import Debian Rootfs...**），选择 `.tar.zst`、`.tar.xz`、`.tar.gz` 或 `.tar` 归档（兼容 `proot-distro backup` 备份与标准 `AArch64` rootfs，自动保留 `.l2s` 硬链接）。
    - **离线重置（种子版）**：**Settings → Reset to Built-in Seed Debian** 可随时离线恢复干净的内置 Debian 13 环境。
