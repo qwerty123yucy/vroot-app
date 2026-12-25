@@ -130,8 +130,8 @@ abstract class ExecCommandTask extends DefaultTask {
     }
 }
 
-def vrootVersionCode = (project.findProperty('vrootAppVersionCode') ?: '115').toString().toInteger()
-def vrootVersionName = (project.findProperty('vrootAppVersionName') ?: '0.3.10').toString()
+def vrootVersionCode = (project.findProperty('vrootAppVersionCode') ?: '116').toString().toInteger()
+def vrootVersionName = (project.findProperty('vrootAppVersionName') ?: '0.3.11').toString()
 def rawVrootDir = project.findProperty('vrootDir') ?: System.getenv('VROOT_C_REPO')
 def vrootSourceDir = rawVrootDir
     ? rootProject.file(rawVrootDir.toString())
