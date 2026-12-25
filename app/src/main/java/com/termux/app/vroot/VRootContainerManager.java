@@ -30,7 +30,6 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.TimeZone;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.zip.ZipEntry;
@@ -56,6 +55,9 @@ public final class VRootContainerManager {
     }
 
     private static final String LOG_TAG = "VRootContainerManager";
+    /** Fixed guest locale and timezone, independent of the Android system settings. */
+    private static final String GUEST_LANG = "en_US.UTF-8";
+    private static final String GUEST_TIMEZONE = "America/Los_Angeles";
     private static final String RESCUE_ASSET_NAME = "rescue-rootfs.zip";
     private static final String RESCUE_STAMP_ASSET_NAME = "rescue-rootfs.sha256";
     public static final String SEED_DEBIAN_ASSET_NAME = "debian-seed-arm64.tar.zst";
@@ -381,9 +383,9 @@ public final class VRootContainerManager {
             cmd.add("-E");
             cmd.add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
             cmd.add("-E");
-            cmd.add("LANG=C.UTF-8");
+            cmd.add("LANG=" + GUEST_LANG);
             cmd.add("-E");
-            cmd.add("TZ=" + resolveHostTimezone());
+            cmd.add("TZ=" + GUEST_TIMEZONE);
             cmd.add("-E");
             cmd.add("PROOT_L2S_DIR=" + stageL2s.getAbsolutePath());
             cmd.add("-E");
@@ -684,8 +686,8 @@ public final class VRootContainerManager {
 
         String guestCwd = resolveGuestCwd(rootfsDir, requestedGuestCwd);
         String guestShell = useDebian ? resolveDebianShell(rootfsDir) : "/bin/sh";
-        String guestLang = useDebian ? resolveDebianLocale(rootfsDir) : "C.UTF-8";
-        String tz = resolveHostTimezone();
+        String guestLang = GUEST_LANG;
+        String tz = GUEST_TIMEZONE;
         String colorFgBg = TermuxThemeUtils.isDarkThemeActive(context) ? "15;0" : "0;15";
 
         List<String> args = new ArrayList<>(36);
@@ -847,9 +849,9 @@ public final class VRootContainerManager {
         args.add("-E");
         args.add("PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin");
         args.add("-E");
-        args.add("LANG=C.UTF-8");
+        args.add("LANG=" + GUEST_LANG);
         args.add("-E");
-        args.add("TZ=" + resolveHostTimezone());
+        args.add("TZ=" + GUEST_TIMEZONE);
         args.add("-E");
         args.add("PROOT_L2S_DIR=" + stageL2s.getAbsolutePath());
         args.add("-E");
@@ -1024,22 +1026,6 @@ public final class VRootContainerManager {
             return "/bin/bash";
         }
         return "/bin/sh";
-    }
-
-    @NonNull
-    private static String resolveDebianLocale(@NonNull File rootfsDir) {
-        if (new File(rootfsDir, "usr/lib/locale/locale-archive").isFile()
-            || new File(rootfsDir, "usr/lib/locale/en_US.utf8").isDirectory()
-            || new File(rootfsDir, "usr/lib/locale/en_US.UTF-8").isDirectory()) {
-            return "en_US.UTF-8";
-        }
-        return "C.UTF-8";
-    }
-
-    @NonNull
-    private static String resolveHostTimezone() {
-        String id = TimeZone.getDefault().getID();
-        return (id != null && !id.isEmpty()) ? id : "UTC";
     }
 
     @NonNull
